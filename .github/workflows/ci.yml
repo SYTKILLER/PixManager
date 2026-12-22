@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # 项目只发布 Windows / MSVC 构建；Rust 测试二进制需要 Windows SDK 的 mt.exe，
+    # 因此这里固定用 windows-latest，和本地开发平台一致。
+    name: IPC + frontend + Rust (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # 依赖只按仓库里的 pnpm-lock.yaml 安装，不读本机环境。
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # check:ipc 只读源码与 src/types/ipc.fixtures.json：
+      # 命令名、事件名、Rust 序列化载荷与 TS 接口字段必须双向一致。
+      - name: IPC contract
+        run: pnpm run check:ipc
+
+      # 任务事件/快照乱序合并的纯函数回归（node:test，不需要浏览器）。
+      - name: Task timeline tests
+        run: pnpm run test:tasks
+
+      - name: Online feed and preview tests
+        run: |
+          pnpm run test:refresh
+          pnpm run test:preview
+          pnpm run test:wall
+
+      # tsc + vite build；dist 也是 tauri::generate_context! 编译期需要的产物。
+      - name: Frontend build
+        run: pnpm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # 测试只用临时目录与内存数据，不读取真实账号/图库，也不访问 Pixiv。
+      # test-rust.mjs 在 Windows 上给 cargo 的测试 exe 注入 Common Controls v6
+      # 清单（否则 0xC0000139），非 Windows 直接透传 cargo test --lib。
+      - name: Rust unit tests
+        env:
+          # 把数据目录指到 runner 临时目录：测试不会碰真实账号/图库。
+          PIXMANAGER_DATA_DIR: ${{ runner.temp }}\pixmanager-ci-data
+        run: pnpm run test:rust

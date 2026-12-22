@@ -1,0 +1,46 @@
+{
+  "name": "pixmanager",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "check:ipc": "node scripts/check-ipc.mjs",
+    "test:tasks": "node --experimental-strip-types scripts/test-task-timeline.mjs",
+    "test:search": "node --experimental-strip-types scripts/test-online-search.mjs",
+    "test:refresh": "node --experimental-strip-types scripts/test-refresh.mjs",
+    "test:failed-tiles": "node --experimental-strip-types scripts/test-failed-tiles.mjs",
+    "test:cache": "node scripts/test-online-cache.mjs",
+    "test:preview": "node --experimental-strip-types scripts/test-online-preview.mjs",
+    "test:web-session": "node scripts/test-web-session.mjs",
+    "test:viewer": "node scripts/test-viewer.mjs",
+    "test:manga": "node scripts/test-manga.mjs",
+    "test:subscription": "node scripts/test-subscription-preview.mjs",
+    "test:wall-scroll": "node scripts/test-wall-scroll.mjs",
+    "test:wall": "node --experimental-strip-types scripts/test-wall-layout.mjs",
+    "ipc:fixtures": "node scripts/test-rust.mjs ipc_contract --update-fixture",
+    "test:rust": "node scripts/test-rust.mjs",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-opener": "^2",
+    "lucide-react": "^1.73.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^6.0.2",
+    "autoprefixer": "^10.6.2",
+    "postcss": "^8.5.33",
+    "tailwindcss": "3.4.17",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}

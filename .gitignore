@@ -1,0 +1,76 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Rust
+src-tauri/target
+
+# Config / runtime data
+.env
+local/*.db
+
+# 一次性脚本（不是产品代码）
+tmp-seed.py
+
+# 本地视频和文档，保留项目截图
+/video/
+/docs/*
+!/docs/screenshots/
+!/docs/screenshots/**
+
+# Local diagnostics
+.shots/
+.wv2test*/
+.edge-tmp*/
+.shot-*.png
+
+# Local test sandbox & portable runtime data
+.sandbox/
+data/
+
+# Strictly excluded from public repository: dev docs, screenshots, signing files & secrets
+docs/
+RELEASE_NOTES.md
+UPSTREAM.md
+.impeccable/
+*.key
+*.pem
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.sig
+*.minisig
+*.crt
+*.cer
+*.der
+.env*
+settings.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# AgentTeams 运行时状态（任务/尝试记录，不属于源码）
+.agent-teams/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

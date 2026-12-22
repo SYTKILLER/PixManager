@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">PixOwO</title>
+  <!-- Rounded application tile -->
+  <rect x="12" y="12" width="488" height="488" rx="112" fill="#5146E8"/>
+  <!-- Rear photo -->
+  <rect x="106" y="142" width="300" height="168" rx="23" fill="#A8B8FA" transform="rotate(10 256 226)"/>
+  <!-- Main photo -->
+  <g transform="rotate(-7 256 214)">
+    <rect x="139" y="88" width="234" height="248" rx="30" fill="#FFF"/>
+    <svg x="160" y="109" width="192" height="190" viewBox="0 0 192 190" overflow="hidden">
+      <rect width="192" height="190" rx="14" fill="#159FE8"/>
+      <circle cx="145" cy="44" r="20" fill="#FFF"/>
+      <path d="M0 135 58 77Q64 71 71 78L117 119 139 100Q145 95 152 101L192 137V190H0Z" fill="#B4E3FB"/>
+    </svg>
+  </g>
+  <!-- Collection box -->
+  <path d="M83 263H429L409 392Q402 437 357 437H155Q110 437 103 392Z" fill="#FFF"/>
+  <rect x="74" y="251" width="364" height="39" rx="19.5" fill="#FFF"/>
+  <!-- Bookmark -->
+  <path d="M226 253H286Q295 253 295 263V322Q295 333 285 327L256 306 227 327Q217 333 217 322V263Q217 253 226 253Z" fill="#12BCD9"/>
+  <!-- OwO, drawn as geometry rather than text -->
+  <g fill="none" stroke="#45329C" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="187" cy="370" r="23"/>
+    <path d="M233 376C233 393 248 397 256 381C264 397 279 393 279 376"/>
+    <circle cx="325" cy="370" r="23"/>
+  </g>
+</svg>

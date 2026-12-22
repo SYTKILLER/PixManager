@@ -1,0 +1,1003 @@
+@import "./tokens.css";
+@import "./desktop.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── 字体：Inter 200/300/400 随包分发，Windows 的雅黑没有 200 字重 ── */
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/Inter-200.woff2") format("woff2");
+  font-weight: 200;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/Inter-300.woff2") format("woff2");
+  font-weight: 300;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/Inter-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* ── reset ─────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  font-weight: var(--fw-body);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+p,
+figure {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  background: none;
+}
+
+a {
+  color: var(--color-accent-text);
+  text-decoration: none;
+}
+
+::selection {
+  background: var(--color-accent-soft);
+}
+
+/* ── 基础类（`05-设计系统.md` §7）─────────────────────────
+   规则：字重 200/300（控件 400、角标 400）、边框只有 1px、
+   阴影仅 --shadow-pop（只用于浮层）、过渡 180/240ms。数据刷新不加过渡。 */
+
+/* 次要按钮（默认）：白盒 + 1px 控件边框 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: var(--control-h);
+  padding: 5px var(--s-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-btn);
+  color: var(--color-text);
+  font-size: var(--text-body);
+  font-weight: var(--fw-control);
+  line-height: var(--lh-body);
+  background: var(--color-surface);
+  white-space: nowrap;
+  transition: border-color var(--dur-hover) var(--ease),
+    color var(--dur-hover) var(--ease),
+    background var(--dur-hover) var(--ease);
+}
+
+.btn:hover {
+  background: var(--color-surface-2);
+}
+
+.btn:disabled {
+  color: var(--color-text-3);
+  border-color: var(--color-border);
+  cursor: default;
+}
+
+/* 主按钮：实心强调面 */
+.btn-primary {
+  color: var(--color-on-accent);
+  border-color: transparent;
+  background: var(--color-accent-text);
+}
+
+.btn-primary:hover {
+  background: color-mix(in srgb, var(--color-accent-text) 92%, #000);
+}
+
+.btn-danger {
+  color: var(--color-danger-text);
+  border-color: var(--color-danger-soft);
+}
+
+.btn-danger:hover {
+  border-color: var(--color-danger);
+}
+
+/* 危险实心按钮：批量操作条里的「删除」等破坏性操作 */
+.btn-danger-solid {
+  color: var(--color-on-danger);
+  border-color: transparent;
+  background: var(--color-danger);
+}
+
+.btn-danger-solid:hover {
+  background: color-mix(in srgb, var(--color-danger) 92%, #000);
+}
+
+/* 实心按钮的 busy/disabled 态：退回浅底灰字，避免深底灰字 */
+.btn-primary:disabled,
+.btn-danger-solid:disabled {
+  background: var(--color-surface-3);
+  color: var(--color-text-3);
+  border-color: var(--color-border);
+}
+
+/* 图标按钮 32×32 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  border: none;
+  border-radius: var(--radius-btn);
+  color: var(--color-text-2);
+  background: transparent;
+  transition: background var(--dur-hover) var(--ease), color var(--dur-hover) var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+
+.icon-btn[data-active="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+:is(.icon-btn, .tri-btn, .switch, .nav-item):disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 底线输入：只有下边框，聚焦只变颜色不加外环 */
+.line-input {
+  width: 100%;
+  padding: 6px 2px;
+  border: none;
+  border-bottom: 1px solid var(--color-line);
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--text-body);
+  font-weight: var(--fw-body);
+  color: var(--color-text);
+  transition: border-color var(--dur-hover) var(--ease);
+}
+
+.line-input::placeholder {
+  color: var(--color-text-3);
+}
+
+.line-input:focus {
+  outline: none;
+  border-bottom-color: var(--color-accent);
+}
+
+/* 盒式输入：白盒 + 1px 控件边框，聚焦时实心边框 + 柔光外环 */
+.box-input {
+  width: 100%;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-input);
+  min-height: var(--control-h);
+  padding: 5px 10px;
+  font-size: var(--text-control);
+  color: var(--color-text);
+  transition: border-color var(--dur-hover) var(--ease),
+    outline-color var(--dur-hover) var(--ease);
+}
+
+.box-input::placeholder {
+  color: var(--color-text-2);
+}
+
+.box-input:focus {
+  outline: 2px solid var(--color-accent-soft);
+  border-color: var(--color-accent-text);
+}
+
+[data-theme="dark"] .box-input {
+  background: var(--color-surface-2);
+}
+
+/* 浮层阴影：全系统唯一阴影，只加在弹层/对话框/菜单/Toast 上 */
+.pop-shadow {
+  box-shadow: var(--shadow-pop);
+}
+
+/* 静默链接：文字 + 下方 1px 线 */
+.quiet-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-text-2);
+  font-size: var(--text-label);
+  font-weight: var(--fw-label);
+  transition: color var(--dur-hover) var(--ease), border-color var(--dur-hover) var(--ease);
+}
+
+.quiet-link:hover {
+  color: var(--color-accent-text);
+  border-bottom-color: var(--color-accent);
+}
+
+/* 侧栏项 */
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--nav-h);
+  padding: 0 var(--s-3);
+  border-radius: var(--radius-btn);
+  color: var(--color-text-2);
+  font-size: var(--text-body);
+  font-weight: var(--fw-control);
+  background: transparent;
+  transition: background var(--dur-hover) var(--ease), color var(--dur-hover) var(--ease);
+}
+
+.nav-item:hover {
+  background: var(--color-surface-2);
+}
+
+.nav-item[data-active="true"] {
+  color: var(--color-accent-text);
+  background: var(--color-accent-soft);
+}
+
+/* 三态筛选按钮 */
+.tri-btn {
+  min-height: var(--control-h);
+  padding: 4px var(--s-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-btn);
+  color: var(--color-text-2);
+  font-size: var(--text-label);
+  font-weight: var(--fw-control);
+  background: transparent;
+  white-space: nowrap;
+  transition: background var(--dur-hover) var(--ease),
+    color var(--dur-hover) var(--ease);
+}
+
+.tri-btn:hover {
+  background: var(--color-surface-2);
+}
+
+.tri-btn[data-active="true"] {
+  color: var(--color-accent-text);
+  background: var(--color-accent-soft);
+}
+
+/* ── 开关 ──────────────────────────────────────────────── */
+.switch {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--color-switch-track);
+  transition: background var(--dur-hover) var(--ease);
+}
+
+.switch[aria-checked="true"] {
+  background: var(--color-accent-text);
+}
+
+.switch-thumb {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  transition: transform var(--dur-hover) var(--ease);
+}
+
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(14px);
+}
+
+/* ── 分段控件 ───────────────────────────────────────────── */
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  min-height: var(--control-h);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+  border-radius: var(--radius-btn);
+}
+
+.seg-item {
+  padding: 4px 12px;
+  border-radius: var(--radius-thumb);
+  font-size: var(--text-label);
+  color: var(--color-text-2);
+  background: transparent;
+  transition: background var(--dur-hover) var(--ease),
+    color var(--dur-hover) var(--ease);
+}
+
+.seg-item:hover {
+  color: var(--color-text);
+}
+
+.seg-item[data-active="true"] {
+  background: var(--color-surface);
+  color: var(--color-accent-text);
+  font-weight: var(--fw-control);
+}
+
+/* ── 设置行：左标签/描述，右控件 ─────────────────────────── */
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 56px;
+  padding: 12px 0;
+}
+
+.field + .field {
+  border-top: 1px solid var(--color-line);
+}
+
+@media (max-width: 760px) {
+  .field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+}
+
+/* ── 勾选框 ─────────────────────────────────────────────── */
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  cursor: pointer;
+}
+
+.checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-badge);
+  background: var(--color-surface);
+  color: var(--color-on-accent);
+  transition: background var(--dur-hover) var(--ease),
+    border-color var(--dur-hover) var(--ease);
+}
+
+.checkbox:hover .checkbox-box {
+  border-color: var(--color-accent-text);
+}
+
+.checkbox input:checked + .checkbox-box {
+  background: var(--color-accent-text);
+  border-color: var(--color-accent-text);
+}
+
+.checkbox:has(input:disabled) {
+  color: var(--color-text-3);
+  cursor: default;
+}
+
+/* sr-only 的 input 自己看不见焦点，把焦点环画在方盒上 */
+.checkbox:focus-within .checkbox-box {
+  outline: 1px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+[data-theme="dark"] .checkbox-box {
+  background: var(--color-surface-2);
+}
+
+/* 角标：全系统唯一允许 400 字重的地方 */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: var(--radius-badge);
+  font-size: var(--text-badge);
+  font-weight: var(--fw-badge);
+  line-height: var(--lh-badge);
+  letter-spacing: var(--ls-badge);
+}
+
+/* 角标用整块实色 + 高对比文字：半透明底压在任意缩略图上都会糊，
+   实色角标在任何图上都能一眼看见 */
+.badge-r18 {
+  color: var(--color-on-danger);
+  background: var(--color-danger);
+  border: 1px solid var(--color-danger);
+}
+
+.badge-ai {
+  color: var(--color-on-danger);
+  background: var(--color-ai);
+  border: 1px solid var(--color-ai);
+}
+
+.badge-gif {
+  color: var(--color-scrim);
+  background: var(--color-mint);
+  border: 1px solid var(--color-mint);
+}
+
+.badge-deleted {
+  color: var(--color-surface);
+  background: var(--color-text-2);
+  border: 1px solid var(--color-text-2);
+}
+
+/* 本地文件：文件名里没有 Pixiv 作品 ID，只在「本地作品」视图出现 */
+.badge-local {
+  color: var(--color-scrim);
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+}
+
+/* 分组小标题 */
+.group-label {
+  padding: 0 14px;
+  color: var(--color-text-2);
+  font-size: var(--text-micro);
+  font-weight: var(--fw-micro);
+  line-height: var(--lh-micro);
+  letter-spacing: var(--ls-micro);
+}
+
+/* ── 画廊网格（`05-设计系统.md` §5）───────────────────────
+   1440×900 视口下（侧栏 224 + 内容 ~1216）应落在 5–6 列。 */
+.grid-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--grid-gap);
+}
+
+@media (max-width: 1280px) {
+  .grid-wall {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .grid-wall {
+    grid-template-columns: repeat(auto-fill, minmax(min(130px, 100%), 1fr));
+  }
+}
+
+/* 底部哨兵和加载提示随分页下移，不能让浏览器用它们锚定滚动位置。 */
+.artwork-list-content {
+  overflow-anchor: none;
+}
+
+/* 网格预留标题和作者两行。卡片由 ArtworkWall 定位，滚动条高度与已挂载数无关。 */
+.virtual-wall {
+  --wall-caption: 44px;
+  position: relative;
+  flex: none;
+  overflow-anchor: none;
+}
+
+/* 卡片 hover 只描边，不位移不缩放 */
+.wall-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  outline: 1px solid transparent;
+  outline-offset: 2px;
+  transition: outline-color var(--dur-hover) var(--ease);
+
+}
+
+.wall-card:hover {
+  outline-color: var(--color-line-hover);
+}
+
+.wall-card[data-selected="true"] {
+  outline-color: var(--color-accent);
+}
+
+/* 单行截断 */
+.truncate-1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 顶栏横向滚动容器：内容超宽时横滚，但不显示滚动条 */
+.scroll-x-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scroll-x-hidden::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── 瀑布流布局（延续旧项目 .wall / .tile）─────────────────
+   ArtworkWall 按原始比例计算列宽和纵向位置。 */
+.wall-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  break-inside: avoid;
+  cursor: pointer;
+  border-radius: var(--radius-thumb);
+  overflow: hidden;
+  background: var(--color-surface-2);
+  outline: 1px solid transparent;
+  outline-offset: 2px;
+  transition: outline-color var(--dur-hover) var(--ease);
+
+}
+
+.wall-tile:hover {
+  outline-color: var(--color-line-hover);
+}
+
+.wall-tile[data-selected="true"] {
+  outline-color: var(--color-accent);
+}
+
+.wall-tile img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* 在线卡片等图片实际载入后再淡入。 */
+@keyframes online-tile-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.online-tile-img[data-loaded="true"] {
+  animation: online-tile-fade 150ms var(--ease);
+}
+
+.wall-tile-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  color: var(--color-text-3);
+  font-size: var(--text-micro);
+}
+
+/* 标题：默认隐藏，指针悬停才浮出（旧项目 .tile-title 的行为） */
+.wall-tile-title {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin: 0;
+  padding: 28px 10px 8px;
+  font-size: var(--text-label);
+  font-weight: var(--fw-label);
+  color: var(--color-on-scrim);
+  background: linear-gradient(transparent, var(--color-scrim));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-hover) var(--ease);
+}
+
+.wall-tile:hover .wall-tile-title,
+.wall-tile:focus-within .wall-tile-title,
+.wall-tile:focus-visible .wall-tile-title {
+  opacity: 1;
+}
+
+/* ── 卡片复选框 ──────────────────────────────────────────
+   固定在缩略图左上角，标签在其右侧留出间距。
+   默认隐藏、悬停出现；选中时常显并变强调色。 */
+.wall-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-scrim-line);
+  border-radius: var(--radius-badge);
+  background: var(--color-scrim);
+  color: var(--color-on-scrim);
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease),
+    background var(--dur-hover) var(--ease),
+    border-color var(--dur-hover) var(--ease);
+}
+
+/* 可多选的卡片让角标和复选框共用左上角。鼠标点击留下的焦点不阻止角标恢复。 */
+.wall-selectable-badges {
+  pointer-events: none;
+  transition: opacity var(--dur-hover) var(--ease);
+}
+
+:is(.wall-card, .wall-tile):is(:hover, :has(:focus-visible), [data-selected="true"]),
+.artwork-list-content[data-selecting="true"] {
+  & .wall-check {
+    opacity: 1;
+  }
+
+  & .wall-selectable-badges {
+    opacity: 0;
+  }
+}
+
+.wall-check[data-checked="true"] {
+  background: var(--color-accent-text);
+  color: var(--color-on-accent);
+  border-color: var(--color-accent-text);
+}
+
+/* 指针悬停或键盘聚焦快捷按钮时，显示该组操作。 */
+.wall-actions {
+  opacity: 0;
+  transition: opacity var(--dur-hover) var(--ease);
+}
+
+.wall-card:hover .wall-actions,
+.wall-tile:hover .wall-actions,
+.wall-card:focus-within .wall-actions,
+.wall-tile:focus-within .wall-actions {
+  opacity: 1;
+}
+
+.wall-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-scrim-line);
+  border-radius: var(--radius-badge);
+  background: var(--color-scrim);
+  color: var(--color-on-scrim);
+  transition: background var(--dur-hover) var(--ease),
+    border-color var(--dur-hover) var(--ease);
+}
+
+.wall-action:hover {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.wall-action-danger:hover {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
+/* ── 标签画廊（参考图二）─────────────────────────────────
+   每格是一张该标签下的随机作品，标签名压在图片底部。 */
+.tag-tile {
+  position: relative;
+  display: block;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: var(--radius-thumb);
+  background: var(--color-surface-2);
+  text-align: left;
+  outline: 1px solid transparent;
+  outline-offset: 2px;
+  transition: outline-color var(--dur-hover) var(--ease);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+.tag-tile:hover {
+  outline-color: var(--color-line-hover);
+}
+
+.tag-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tag-tile-label {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 28px 10px 9px;
+  background: linear-gradient(transparent, var(--color-scrim));
+  color: var(--color-on-scrim);
+  font-size: var(--text-label);
+  font-weight: var(--fw-label);
+  line-height: 1.35;
+}
+
+.tag-tile-label em {
+  font-style: normal;
+  opacity: 0.72;
+  font-size: var(--text-micro);
+}
+
+.tag-tile-label :is(span, em) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-tile-count {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 1px 5px;
+  border-radius: var(--radius-badge);
+  background: var(--color-scrim);
+  color: var(--color-on-scrim);
+  font-size: var(--text-micro);
+  font-weight: var(--fw-micro);
+}
+
+/* ── 作者列表卡片（参考图一）─────────────────────────────
+   顶部一条 3 张作品封面，下方是头像与作者名。 */
+.author-card {
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  overflow: hidden;
+  border-radius: var(--author-card-radius);
+  background: var(--color-surface);
+  outline: 1px solid transparent;
+  outline-offset: 2px;
+  transition: outline-color var(--dur-hover) var(--ease);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+.author-card:hover {
+  outline-color: var(--color-line-hover);
+}
+
+/* ── 统一键盘焦点 ────────────────────────────────────────
+   放在卡片规则之后，保证覆盖各组件自己的 outline 设定。 */
+:where(.btn, .icon-btn, .nav-item, .tri-btn, .page-btn, .viewer-chip,
+       .ctx-item, .wall-card, .wall-tile, .tag-tile, .author-card,
+       .switch, .seg-item, .checkbox, .wall-check, .wall-action,
+       .wall-open, .favorite-cover-button, .viewer-nav, .viewer-stage):focus-visible {
+  outline: 1px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* ── 右键菜单 ────────────────────────────────────────────
+   浮层：1px 线分层 + 唯一阴影 `.pop-shadow`（调用点添加）。 */
+.ctx-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 168px;
+  padding: var(--s-1);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-btn);
+  background: var(--color-surface);
+}
+
+.ctx-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--radius-badge);
+  text-align: left;
+  font-size: var(--text-label);
+  font-weight: var(--fw-label);
+  line-height: var(--lh-label);
+  color: var(--color-text);
+  background: transparent;
+}
+
+.ctx-item:hover:not(:disabled) {
+  background: var(--color-surface-2);
+}
+
+.ctx-item[data-danger="true"] {
+  color: var(--color-danger-text);
+}
+
+.ctx-item:disabled {
+  color: var(--color-text-3);
+  cursor: default;
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: var(--s-1) 6px;
+  background: var(--color-line);
+}
+
+/* 查看器图片两侧的翻页按钮：常显半透明，悬停变实 */
+.viewer-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-scrim-line);
+  border-radius: var(--radius-full);
+  background: var(--color-scrim);
+  color: var(--color-on-scrim);
+  opacity: 0.5;
+  transition: opacity var(--dur-hover) var(--ease);
+}
+
+.viewer-nav:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.viewer-nav:disabled {
+  opacity: 0.12;
+}
+
+/* 查看器描述里的富文本：段落间距、链接下划线，字重仍守 200/300 */
+.viewer-rich {
+  font-size: var(--text-body);
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.viewer-rich p {
+  margin: 0 0 6px;
+}
+
+.viewer-rich a {
+  color: var(--color-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.viewer-rich strong,
+.viewer-rich b {
+  font-weight: var(--fw-label);
+}
+
+.viewer-rich em,
+.viewer-rich i {
+  font-style: italic;
+}
+
+/* 查看器左栏的标签/收藏夹按钮 */
+.viewer-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--viewer-line);
+  border-radius: var(--radius-full);
+  color: var(--viewer-text-2);
+  font-size: var(--text-micro);
+  font-weight: var(--fw-micro);
+  background: transparent;
+  transition: color var(--dur-hover) var(--ease),
+    border-color var(--dur-hover) var(--ease);
+}
+
+.viewer-chip:hover {
+  color: var(--color-accent-text);
+  border-color: var(--color-accent);
+}
+
+/* 页数角标：与 R18/AI/GIF 同一行，用最低层级的灰 */
+.badge-page {
+  color: var(--color-text-2);
+  background: var(--color-surface-2);
+}
+
+/* 安全模式按浏览偏好模糊全部图片或仅标记为 R18 的作品图。 */
+[data-safe-mode="all"] :is(img, video):not([data-viewer-preview="true"]),
+[data-safe-mode="r18"] :is(img, video)[data-r18="true"]:not([data-viewer-preview="true"]) {
+  filter: blur(24px);
+}
+
+/* 页码按钮：当前页 accent 文字 + 1px accent 边框 */
+.page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-btn);
+  color: var(--color-text-2);
+  font-size: var(--text-label);
+  font-weight: var(--fw-control);
+  background: transparent;
+  transition: border-color var(--dur-hover) var(--ease), color var(--dur-hover) var(--ease);
+}
+
+.page-btn:hover:not(:disabled) {
+  border-color: var(--color-line-hover);
+}
+
+.page-btn:disabled {
+  color: var(--color-text-3);
+  cursor: default;
+}
+
+.page-btn[data-active="true"] {
+  color: var(--color-accent-text);
+  border-color: var(--color-accent);
+}
+
+/* 分区标题的短横线装饰（查看器信息区） */
+.section-title::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  height: 1px;
+  margin-right: 6px;
+  vertical-align: middle;
+  background: var(--color-text-3);
+}
+
+/* 纵向滚动容器：可滚动但不显示滚动条 */
+.scroll-y-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scroll-y-hidden::-webkit-scrollbar {
+  display: none;
+}
+

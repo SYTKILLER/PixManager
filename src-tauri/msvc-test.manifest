@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!--
+    只给 Windows MSVC 的测试二进制用：cargo test 的 harness 不带应用清单，
+    tauri 依赖 Common Controls v6，缺少时会以 0xC0000139 启动失败。
+    scripts/test-rust.mjs 用 mt.exe 把本文件注入测试 exe。
+  -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>
