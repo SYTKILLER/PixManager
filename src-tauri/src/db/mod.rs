@@ -41,35 +41,64 @@ pub fn init(path: &Path) -> AppResult<LibraryConnection> {
 /// 「校验图片」——旧索引曾把跨作品同图的图片行删掉，那些作品可能只剩空壳。
 pub fn ensure_ready(path: &Path) -> AppResult<(LibraryConnection, bool)> {
     let conn = open(path)?;
+    let current_version = schema::check_version_supported(&conn)?;
+    if schema::needs_migration(&conn).unwrap_or(false) && path.is_file() {
+        let _ = backup_and_verify(path, &conn, current_version);
+    }
     // 必须在 drop_legacy_tables 之前判断
     let legacy = schema::has_legacy_sha256_index(&conn).unwrap_or(false);
-    conn.execute_batch(schema::SCHEMA_SQL)?;
-    schema::ensure_columns(&conn)?;
-    schema::ensure_bookmark_subs_cols(&conn)?;
-    schema::drop_legacy_tables(&conn)?;
-    // 老库可能没建过 (artwork_id, page) 唯一索引；建不上（有重复行）就留给全量 init
-    let _ = conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS uidx_images_artwork_page ON images(artwork_id, page);",
-    );
+    apply_schema_upgrade(&conn, false)?;
     Ok((conn, legacy))
 }
 
 fn init_connection(conn: &Connection, path: &Path) -> AppResult<()> {
-    // 有副作用的迁移（加列 / 去重 / 建唯一索引）之前先留一份备份，
+    let current_version = schema::check_version_supported(conn)?;
+    // 有副作用的迁移之前先留一份经过 integrity_check 验证的备份，
     // 出问题时可以直接把 library.db 换回去。
     if schema::needs_migration(conn).unwrap_or(false) {
-        let _ = backup(path, conn);
+        let _ = backup_and_verify(path, conn, current_version);
     }
-    conn.execute_batch(schema::SCHEMA_SQL)?;
+    apply_schema_upgrade(conn, true)
+}
+
+/// 顺序很重要：旧库可能还没有 v2 新列，必须先补列，再执行建索引 SQL。
+fn apply_schema_upgrade(conn: &Connection, dedup_images: bool) -> AppResult<()> {
+    // 1. 先建缺失表与基础结构（暂不含可能引用新增列的索引）
+    let (tables_sql, indexes_sql) = split_schema_indexes(schema::SCHEMA_SQL);
+    conn.execute_batch(tables_sql)?;
+    // 2. 为存量旧表补齐全部列
     schema::ensure_columns(conn)?;
     schema::ensure_bookmark_subs_cols(conn)?;
     schema::drop_legacy_tables(conn)?;
-    schema::ensure_unique_indexes(conn)
+    // 3. 列已就绪后再建全部索引
+    conn.execute_batch(indexes_sql)?;
+    if dedup_images {
+        schema::ensure_unique_indexes(conn)?;
+    } else {
+        // 老库可能没建过 (artwork_id, page) 唯一索引；建不上（有重复行）就留给全量 init
+        let _ = conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uidx_images_artwork_page ON images(artwork_id, page);",
+        );
+    }
+    schema::set_user_version(conn, schema::SCHEMA_VERSION)?;
+    Ok(())
 }
 
-/// 迁移前备份：先 checkpoint 把 WAL 合回主库，再整文件复制。
-fn backup(path: &Path, conn: &Connection) -> Option<PathBuf> {
+fn split_schema_indexes(sql: &str) -> (&str, &str) {
+    if let Some(pos) = sql.find("CREATE INDEX IF NOT EXISTS") {
+        sql.split_at(pos)
+    } else {
+        (sql, "")
+    }
+}
+
+/// 迁移前备份并执行 SQLite `PRAGMA integrity_check` 校验。
+fn backup_and_verify(path: &Path, conn: &Connection, from_version: i32) -> Option<PathBuf> {
     if !path.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 {
         return None;
     }
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -77,13 +106,23 @@ fn backup(path: &Path, conn: &Connection) -> Option<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    let target = path.with_extension(format!("db.bak-{stamp}"));
+    let target = path.with_extension(format!("db.bak-v{from_version}-{stamp}"));
     std::fs::copy(path, &target).ok()?;
-    Some(target)
+    // 校验备份副本完整性
+    let check_conn = Connection::open(&target).ok()?;
+    let check: String = check_conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .ok()?;
+    if check.eq_ignore_ascii_case("ok") {
+        Some(target)
+    } else {
+        let _ = std::fs::remove_file(&target);
+        None
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -264,5 +303,116 @@ CREATE TABLE subscriptions (id INTEGER PRIMARY KEY);
             .query_row("SELECT COUNT(*) FROM artworks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1, "重复 init 不应丢数据");
+    }
+
+    #[test]
+    fn refuses_future_schema_version() {
+        let dir = temp_dir("future-ver");
+        let db = dir.join("library.db");
+        {
+            let conn = init(&db).unwrap();
+            schema::set_user_version(&conn, schema::SCHEMA_VERSION + 10).unwrap();
+        }
+        let err = match init(&db) {
+            Ok(_) => panic!("应拒绝更高版本的数据库"),
+            Err(e) => e,
+        };
+        assert!(err.message.contains("高于当前程序支持的版本"));
+        let err2 = match ensure_ready(&db) {
+            Ok(_) => panic!("应拒绝更高版本的数据库"),
+            Err(e) => e,
+        };
+        assert!(err2.message.contains("高于当前程序支持的版本"));
+    }
+
+    #[test]
+    fn upgrades_v1_schema_with_verified_backup_and_preserves_unknown_remote_count() {
+        let dir = temp_dir("upgrade-v2");
+        let db = dir.join("library.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                r#"
+CREATE TABLE artworks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pixiv_id INTEGER UNIQUE NOT NULL,
+    title TEXT,
+    author_id INTEGER,
+    create_date TEXT,
+    first_seen TEXT,
+    page_count INTEGER DEFAULT 1,
+    last_synced TEXT
+);
+CREATE TABLE images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artwork_id INTEGER NOT NULL,
+    page INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    sha256 TEXT
+);
+CREATE TABLE download_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pixiv_id INTEGER NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT,
+    last_error TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE bookmark_subs (
+    pixiv_user_id INTEGER PRIMARY KEY,
+    name TEXT,
+    last_pid INTEGER,
+    auto_download INTEGER DEFAULT 1,
+    restrict TEXT DEFAULT 'public',
+    last_checked TEXT,
+    last_result TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+INSERT INTO artworks (pixiv_id, title, page_count, last_synced) VALUES (1, 'unsynced', 1, NULL);
+INSERT INTO artworks (pixiv_id, title, page_count, last_synced) VALUES (2, 'synced', 5, '2026-01-01');
+"#,
+            )
+            .unwrap();
+        }
+
+        let conn = init(&db).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), schema::SCHEMA_VERSION);
+
+        // 验证已生成并通过校验的迁移前备份
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".bak-v0-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "迁移前应生成一份备份");
+
+        // 未同步的作品不得把默认 page_count=1 当成 remote_page_count
+        let r1: Option<i64> = conn
+            .query_row("SELECT remote_page_count FROM artworks WHERE pixiv_id = 1", [], |r| r.get(0))
+            .unwrap();
+        let r2: Option<i64> = conn
+            .query_row("SELECT remote_page_count FROM artworks WHERE pixiv_id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(r1, None);
+        assert_eq!(r2, Some(5));
+
+        for table in [
+            "download_batches",
+            "bookmark_sync_state",
+            "bookmark_sync_items",
+            "file_ops_journal",
+            "file_conflicts",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "缺少 v2 表 {table}");
+        }
     }
 }

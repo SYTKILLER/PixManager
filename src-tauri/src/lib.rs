@@ -1,4 +1,5 @@
 mod commands;
+pub mod core;
 #[cfg(test)]
 mod ipc_contract;
 mod db;

@@ -1,0 +1,5 @@
+//! PixManager 核心领域服务层（不依赖 Tauri UI，便于纯单元测试与多入口复用）。
+
+pub mod integrity;
+pub mod naming;
+pub mod page_index;
