@@ -281,8 +281,12 @@ impl OrganizePlan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizeProgress {
     pub job_id: String,
+    /// `"works"` | `"duplicates"` | `"unrecognized"` | `"done"`
+    pub phase: String,
     pub done_works: usize,
     pub total_works: usize,
+    pub files_transferred: usize,
+    pub total_files: usize,
     pub current_pixiv_id: Option<i64>,
 }
 
@@ -1715,6 +1719,13 @@ pub fn execute_plan(
     }
 
     let total_works = plan.works.len();
+    let total_files = plan.summary.planned_transfers
+        + if copy_only { 0 } else { plan.duplicates.len() }
+        + if !copy_only && plan.request.move_unrecognized {
+            plan.unrecognized.len()
+        } else {
+            0
+        };
     for (idx, work) in plan.works.iter().enumerate() {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             report.cancelled = true;
@@ -1722,8 +1733,11 @@ pub fn execute_plan(
         }
         on_progress(OrganizeProgress {
             job_id: job_id.clone(),
+            phase: "works".to_string(),
             done_works: idx,
             total_works,
+            files_transferred: report.files_transferred,
+            total_files,
             current_pixiv_id: Some(work.pixiv_id),
         });
 
@@ -1921,7 +1935,18 @@ pub fn execute_plan(
             recovery_root.as_deref(),
             false,
         ) {
-            Ok(_) => report.duplicates_trashed += 1,
+            Ok(_) => {
+                report.duplicates_trashed += 1;
+                on_progress(OrganizeProgress {
+                    job_id: job_id.clone(),
+                    phase: "duplicates".to_string(),
+                    done_works: report.works_succeeded + report.works_failed,
+                    total_works,
+                    files_transferred: report.files_transferred + report.duplicates_trashed,
+                    total_files,
+                    current_pixiv_id: Some(dup.pixiv_id),
+                });
+            }
             Err(err) => report
                 .errors
                 .push(format!("隔离重复文件失败（{}）：{}", src.display(), err.message)),
@@ -1952,7 +1977,20 @@ pub fn execute_plan(
                 recovery_root.as_deref(),
                 false,
             ) {
-                Ok(_) => report.unrecognized_moved += 1,
+                Ok(_) => {
+                    report.unrecognized_moved += 1;
+                    on_progress(OrganizeProgress {
+                        job_id: job_id.clone(),
+                        phase: "unrecognized".to_string(),
+                        done_works: report.works_succeeded + report.works_failed,
+                        total_works,
+                        files_transferred: report.files_transferred
+                            + report.duplicates_trashed
+                            + report.unrecognized_moved,
+                        total_files,
+                        current_pixiv_id: None,
+                    });
+                }
                 Err(err) => report
                     .errors
                     .push(format!("移动未识别文件失败（{}）：{}", src.display(), err.message)),
@@ -1962,8 +2000,13 @@ pub fn execute_plan(
 
     on_progress(OrganizeProgress {
         job_id,
+        phase: "done".to_string(),
         done_works: report.works_succeeded + report.works_failed,
         total_works,
+        files_transferred: report.files_transferred
+            + report.duplicates_trashed
+            + report.unrecognized_moved,
+        total_files,
         current_pixiv_id: None,
     });
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,12 +15,13 @@ import {
 
 import { Dialog } from "../components/dialog/Dialog";
 import { Badge, Button, Checkbox, SectionCard, Select, TriButton } from "../components/ui";
-import { CMD, call, isAppError } from "../lib/ipc";
+import { CMD, EVENT, call, isAppError } from "../lib/ipc";
 import { useUi } from "../stores/ui";
 import type {
   FileConflictRecord,
   OrganizeExecutionReport,
   OrganizePlanPreview,
+  OrganizeProgress,
   PageBasePreference,
   SamePageConflictPolicy,
   SettingsInput,
@@ -79,6 +81,24 @@ function loadSavedConfig(): Partial<SavedOrganizerConfig> {
   } catch {
     return {};
   }
+}
+
+const PHASE_LABEL: Record<string, string> = {
+  works: "整理作品",
+  duplicates: "隔离重复",
+  unrecognized: "归集未识别",
+  done: "收尾完成",
+};
+
+function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "计算中…";
+  const s = Math.ceil(seconds);
+  if (s < 60) return `约 ${s} 秒`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return `约 ${m} 分 ${rem} 秒`;
+  const h = Math.floor(m / 60);
+  return `约 ${h} 小时 ${m % 60} 分`;
 }
 
 function formatBytes(bytes: number): string {
@@ -147,6 +167,8 @@ export function Organizer() {
 
   const [busy, setBusy] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [progress, setProgress] = useState<OrganizeProgress | null>(null);
+  const [execStartedAt, setExecStartedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<OrganizePlanPreview | null>(null);
   const [previewTab, setPreviewTab] = useState<PreviewTab>("works");
@@ -176,6 +198,18 @@ export function Organizer() {
   useEffect(() => {
     void loadConflicts();
   }, [loadConflicts]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<OrganizeProgress>(EVENT.organizerProgress, (event) => {
+      setProgress(event.payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   const addSourceDir = async () => {
     try {
@@ -275,6 +309,8 @@ export function Organizer() {
     if (!preview) return;
     setConfirmMoveOpen(false);
     setExecuting(true);
+    setProgress(null);
+    setExecStartedAt(Date.now());
     setError(null);
     try {
       const res = await call<OrganizeExecutionReport>(CMD.organizerExecute, {
@@ -721,6 +757,49 @@ export function Organizer() {
                   </div>
                 )}
               </div>
+
+              {executing && (() => {
+                const doneFiles = progress?.files_transferred ?? 0;
+                const totalFiles = progress?.total_files ?? summary.planned_transfers;
+                const doneWorks = progress?.done_works ?? 0;
+                const totalWorks = progress?.total_works ?? summary.total_works;
+                const pct = totalFiles > 0
+                  ? Math.min(100, Math.round((doneFiles / totalFiles) * 100))
+                  : totalWorks > 0
+                    ? Math.min(100, Math.round((doneWorks / totalWorks) * 100))
+                    : 0;
+                const elapsedSec = execStartedAt ? (Date.now() - execStartedAt) / 1000 : 0;
+                const rate = elapsedSec >= 1 && doneFiles > 0 ? doneFiles / elapsedSec : 0;
+                const remaining = rate > 0 && totalFiles > doneFiles ? (totalFiles - doneFiles) / rate : 0;
+                return (
+                  <div className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-label">
+                      <span className="font-medium text-text">
+                        {PHASE_LABEL[progress?.phase ?? "works"] ?? "正在执行"} · {pct}%
+                      </span>
+                      <span className="tabular-nums text-text-2">
+                        作品 {doneWorks} / {totalWorks} · 文件 {doneFiles} / {totalFiles}
+                      </span>
+                    </div>
+                    <div className="my-2 h-2 w-full overflow-hidden rounded-full bg-surface-2">
+                      <div
+                        className="h-full rounded-full bg-accent transition-all duration-150"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-text-3">
+                      <span>
+                        {progress?.current_pixiv_id
+                          ? `当前作品 ID：${progress.current_pixiv_id}`
+                          : "正在处理…"}
+                      </span>
+                      <span className="tabular-nums">
+                        {rate > 0 ? `${rate.toFixed(1)} 文件/秒 · 剩余 ${formatEta(remaining)}` : "正在测算速率…"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {!executing ? (

@@ -140,6 +140,7 @@ export const CMD = {
 export const EVENT = {
   taskProgress: "task-progress",
   webLoginResult: "web-login-result",
+  organizerProgress: "organizer-progress",
 } as const;
 
 /**

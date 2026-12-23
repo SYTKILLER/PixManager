@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::{archive as archive_cmd, subs};
 use crate::core::journal::{self, ArtworkLocks, UndoReport};
@@ -15,6 +16,9 @@ use crate::core::organizer::{
 };
 use crate::error::{AppError, AppResult};
 use crate::platform::paths;
+
+/// 整理执行实时进度事件名（与 `src/lib/ipc.ts` 的 `EVENT.organizerProgress` 保持一致）。
+pub const ORGANIZER_PROGRESS_EVENT: &str = "organizer-progress";
 
 /// 缓存最近冻结的 Dry-Run 计划（按 `plan_id` 索引）与运行中取消令牌。
 #[derive(Default)]
@@ -81,6 +85,7 @@ pub async fn organizer_export_plan(
 
 #[tauri::command]
 pub async fn organizer_execute(
+    app: AppHandle,
     state: State<'_, OrganizerState>,
     locks: State<'_, ArtworkLocks>,
     plan_id: String,
@@ -112,7 +117,25 @@ pub async fn organizer_execute(
     let cancel_worker = cancel.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let conn = subs::open_library()?;
-        organizer::execute_plan(&conn, &locks_cloned, &plan, Some(&cancel_worker), |_| {})
+        let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
+        organizer::execute_plan(&conn, &locks_cloned, &plan, Some(&cancel_worker), |progress| {
+            let is_done = progress.phase == "done";
+            let should_emit = is_done
+                || last_emit
+                    .lock()
+                    .map(|mut ts| {
+                        if ts.elapsed() >= Duration::from_millis(150) {
+                            *ts = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true);
+            if should_emit {
+                let _ = app.emit(ORGANIZER_PROGRESS_EVENT, &progress);
+            }
+        })
     })
     .await
     .map_err(|e| AppError::internal(e.to_string()))

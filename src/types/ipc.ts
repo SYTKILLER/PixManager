@@ -938,6 +938,16 @@ export interface OrganizePlanPreview {
   unrecognized_truncated: boolean;
 }
 
+export interface OrganizeProgress {
+  job_id: string;
+  phase: string;
+  done_works: number;
+  total_works: number;
+  files_transferred: number;
+  total_files: number;
+  current_pixiv_id: number | null;
+}
+
 export interface OrganizeExecutionReport {
   job_id: string;
   cancelled: boolean;
