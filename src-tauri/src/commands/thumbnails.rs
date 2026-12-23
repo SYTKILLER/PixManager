@@ -42,6 +42,15 @@ pub fn probe_size(path: &Path) -> Option<(u32, u32)> {
         .ok()
 }
 
+/// 从已读入内存的图片字节中读取尺寸（避免重复打开磁盘文件）。
+pub fn probe_size_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
 /// 生成 400px 长边 JPEG 缩略图。
 ///
 /// 目标已存在就直接跳过并返回 `false`，所以可重复调用。
@@ -82,10 +91,11 @@ fn write_thumbnail(source: &Path, target: &Path) -> Result<(), String> {
 
     let scale = THUMBNAIL_LONG_EDGE as f32 / width.max(height) as f32;
     let thumbnail = if scale < 1.0 {
+        // 400px 列表封面使用 Triangle（双线性）比 Lanczos3 快 3–5 倍，画质几乎无损。
         decoded.resize(
             ((width as f32 * scale).round() as u32).max(1),
             ((height as f32 * scale).round() as u32).max(1),
-            image::imageops::FilterType::Lanczos3,
+            image::imageops::FilterType::Triangle,
         )
     } else {
         // 原图本来就小于 400px，直接按原样转存

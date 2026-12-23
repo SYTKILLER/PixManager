@@ -1,6 +1,8 @@
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -201,13 +203,25 @@ fn collect_files(options: &ScanOptions, errors: &mut usize) -> Vec<PathBuf> {
 
 /// 每批写入的图片数量。
 ///
-/// 一个事务只包 `BATCH_SIZE` 行插入，写锁占用从「整次扫描」缩到「几十行 SQL」；
-/// 同时批也不能太小，否则每张图一次提交，扫描几千张会明显变慢。
-const BATCH_SIZE: usize = 32;
+/// 一个事务包 `BATCH_SIZE` 行插入：既避免 2 万张图高频提交 fsync，
+/// 又能保证写锁短暂释放、进度平滑更新。
+const BATCH_SIZE: usize = 256;
+
+/// 单次整文件读入内存上限（16 MB）：常见 Pixiv 图片一次性读入后同时算 SHA256 与读尺寸，
+/// 避免同一文件重复打开读盘；超大文件自动回退流式哈希控制内存峰值。
+const SINGLE_READ_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 扫描并行工作线程数（限制在 2..=8，避免机械硬盘过度随机争抢或解码内存飙升）。
+fn scan_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8)
+}
 
 /// 已经读完、等着写库的一张图片。
 ///
-/// 文件名解析、读文件、算哈希、读尺寸都在入队之前做完，
+/// 文件名解析、读文件、算哈希、读尺寸与 stat 都在入队之前并行做完，
 /// 所以批事务里只剩纯 SQL，不会把解码和磁盘 IO 拖进写锁。
 struct PendingImage {
     path: PathBuf,
@@ -218,6 +232,67 @@ struct PendingImage {
     title: String,
     width: Option<u32>,
     height: Option<u32>,
+    file_size: Option<i64>,
+    mtime: Option<i64>,
+}
+
+/// 并行预处理单个新文件的结果。
+enum PreparedFile {
+    Ready(PendingImage),
+    ReadError,
+    Cancelled,
+}
+
+fn prepare_single_file(path: &Path) -> PreparedFile {
+    let display_path = path.to_string_lossy().to_string();
+    let (file_size, mtime) = crate::core::storage::file_stat(path);
+    let is_webm = super::webm::is_webm(path);
+
+    let (hash, size) = if !is_webm
+        && file_size.is_some_and(|s| s >= 0 && (s as u64) <= SINGLE_READ_MAX_BYTES)
+    {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let mut hasher = Sha256::new();
+                hasher.update(&bytes);
+                let hash = format!("{:x}", hasher.finalize());
+                let dims = thumbnails::probe_size_from_bytes(&bytes);
+                (hash, dims)
+            }
+            Err(_) => return PreparedFile::ReadError,
+        }
+    } else {
+        let hash = match file_sha256(path) {
+            Ok(value) => value,
+            Err(_) => return PreparedFile::ReadError,
+        };
+        let dims = thumbnails::probe_size(path);
+        (hash, dims)
+    };
+
+    let (pixiv_id, page) = match parse_pixiv_id(path) {
+        Some(parsed) => parsed,
+        None => (local_pixiv_id(&hash), 0),
+    };
+
+    let title = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_string();
+
+    PreparedFile::Ready(PendingImage {
+        path: path.to_path_buf(),
+        display_path,
+        pixiv_id,
+        page,
+        hash,
+        title,
+        width: size.map(|value| value.0),
+        height: size.map(|value| value.1),
+        file_size,
+        mtime,
+    })
 }
 
 /// 本批真正插入的图片行，提交之后用它决定封面缩略图。
@@ -247,7 +322,7 @@ fn flush_pending(
     }
 }
 
-/// 一个短事务：写作品行 + 图片行 + 页数，提交之后再生成封面缩略图。
+/// 一个短事务：写作品行 + 图片行 + 页数，提交之后多线程并行生成封面缩略图。
 fn flush_batch(
     conn: &Connection,
     thumbnails_dir: &Path,
@@ -295,7 +370,6 @@ fn flush_batch(
                 continue;
             }
 
-            let (file_size, mtime) = crate::core::storage::file_stat(&item.path);
             let inserted_rows = tx.execute(
                 "INSERT OR IGNORE INTO images (artwork_id, page, path, width, height, sha256, storage_type, file_size, mtime)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'file', ?7, ?8)",
@@ -306,8 +380,8 @@ fn flush_batch(
                     item.width,
                     item.height,
                     item.hash,
-                    file_size,
-                    mtime,
+                    item.file_size,
+                    item.mtime,
                 ],
             )?;
 
@@ -345,8 +419,8 @@ fn flush_batch(
         return Ok(());
     }
 
-    // 每个作品只给页码最小的一张做封面。缩略图解码放在事务外，
-    // 提交后重画不会挡住其它连接写入。
+    // 每个作品只给页码最小的一张做封面；先在主线程筛出待生成列表，再多线程并行解码缩放。
+    let mut thumb_jobs: Vec<(PathBuf, PathBuf)> = Vec::new();
     for artwork_id in &touched {
         let Some(cover) = inserted
             .iter()
@@ -369,31 +443,72 @@ fn flush_batch(
         }
 
         let target = thumbnails_dir.join(thumbnails::thumbnail_name(cover.pixiv_id));
-        // 先扫到第 2 页、后补第 1 页时旧封面来自后面的页，必须重画。
-        // replace_thumbnail 先写同目录唯一临时文件再原子替换：新图损坏或改名失败
-        // 都保留旧封面，不会出现「旧图删了、新图没写成」的空窗。
-        match thumbnails::replace_thumbnail(&cover.source, &target) {
-            Ok(()) => report.thumbnails += 1,
-            Err(_) if super::webm::is_webm(&cover.source) => {},
-            Err(_) => report.errors += 1,
-        }
+        thumb_jobs.push((cover.source.clone(), target));
     }
 
+    if thumb_jobs.is_empty() {
+        return Ok(());
+    }
+
+    let worker_count = scan_worker_count().min(thumb_jobs.len());
+    let next_idx = AtomicUsize::new(0);
+    let ok_count = AtomicUsize::new(0);
+    let err_count = AtomicUsize::new(0);
+
+    std::thread::scope(|s| {
+        for _ in 0..worker_count {
+            s.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= thumb_jobs.len() {
+                    break;
+                }
+                let (ref source, ref target) = thumb_jobs[idx];
+                match thumbnails::replace_thumbnail(source, target) {
+                    Ok(()) => {
+                        ok_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) if super::webm::is_webm(source) => {}
+                    Err(_) => {
+                        err_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+
+    report.thumbnails += ok_count.load(Ordering::Relaxed);
+    report.errors += err_count.load(Ordering::Relaxed);
+
     Ok(())
+}
+
+/// 一次性预加载已入库路径，避免循环内对每张图单独查 SQLite。
+fn load_known_paths(conn: &Connection) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let Ok(mut stmt) = conn.prepare("SELECT path FROM images") else {
+        return set;
+    };
+    if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+        for path in rows.flatten() {
+            set.insert(path);
+        }
+    }
+    set
 }
 
 /// 扫描目录并入库。
 ///
 /// 判重键是「作品 + 页」，不是「内容」：
-/// - 同路径重复扫描走快路径：只查 `images.path`，命中就直接跳过，不读文件；
+/// - 同路径重复扫描走内存 `HashSet` 快路径：零 SQL 查询、零读盘直接跳过；
+/// - 新文件按 `BATCH_SIZE` 分块，通过多核线程池并行执行「单次读盘算哈希 + 读尺寸」与「封面缩略图生成」；
 /// - 能解析出 Pixiv ID 的图片按 `(pixiv_id, page)` 去重，两个作品下的同内容
 ///   图片各自入库（`(artwork_id, page)` 唯一索引兜底）；
 /// - 认不出 ID 的本地图片用内容哈希派生负数 ID，同内容仍然只入库一次；
 /// - 边界：文件改名/移动后旧行仍指向旧路径，扫描不会自动迁移；同路径下的文件被换成
 ///   别的内容也不会重算哈希（仍按已入库跳过）。这两种情况交给校验/清理去修。
 ///
-/// 写入策略：读文件、算哈希、读尺寸都在事务外；库里按 `BATCH_SIZE` 张一批提交，
-/// 缩略图在提交之后生成。封面先写同目录临时文件再原子替换，新图损坏时旧封面保留。
+/// 写入策略：读文件、算哈希、读尺寸都在事务外并行完成；库里按 `BATCH_SIZE` 张一批提交，
+/// 缩略图在提交之后并行生成。封面先写同目录临时文件再原子替换，新图损坏时旧封面保留。
 /// 取消或某批失败时，已提交的批次、统计和封面保持一致。
 /// 调用方不能在已有事务里调用本函数（分批提交会失败）。
 pub fn scan<F>(
@@ -418,8 +533,99 @@ where
     let total = files.len();
     let thumbnails_dir = data_dir.join("thumbnails");
 
+    // 预加载已有路径：2 万张图复扫从 2 万次 SQL 查询降为 1 次全表读取 + O(1) 内存查找
+    let known_paths = load_known_paths(conn);
+    let has_existing_rows = !known_paths.is_empty();
+
     let mut report = ScanReport { errors: walk_errors, ..Default::default() };
     let mut pending: Vec<PendingImage> = Vec::with_capacity(BATCH_SIZE);
+    let mut new_batch: Vec<(usize, &PathBuf)> = Vec::with_capacity(BATCH_SIZE);
+
+    let mut process_new_batch = |batch_slice: &mut Vec<(usize, &PathBuf)>,
+                                 pending: &mut Vec<PendingImage>,
+                                 report: &mut ScanReport,
+                                 on_progress: &mut F|
+     -> AppResult<()> {
+        if batch_slice.is_empty() {
+            return Ok(());
+        }
+        let batch_len = batch_slice.len();
+        let results: Vec<Mutex<PreparedFile>> = (0..batch_len)
+            .map(|_| Mutex::new(PreparedFile::Cancelled))
+            .collect();
+        let next_idx = AtomicUsize::new(0);
+        let worker_count = scan_worker_count().min(batch_len);
+
+        // 并行读文件、算 SHA256 与读尺寸，完成后按原顺序消费，保证行为完全确定性
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= batch_len {
+                        break;
+                    }
+                    let prepared = prepare_single_file(batch_slice[idx].1);
+                    if let Ok(mut slot) = results[idx].lock() {
+                        *slot = prepared;
+                    }
+                });
+            }
+        });
+
+        for (local_idx, (orig_index, _)) in batch_slice.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                report.cancelled = true;
+                break;
+            }
+            let prepared = match results[local_idx].lock() {
+                Ok(mut guard) => std::mem::replace(&mut *guard, PreparedFile::Cancelled),
+                Err(_) => PreparedFile::ReadError,
+            };
+            match prepared {
+                PreparedFile::Cancelled => {
+                    report.cancelled = true;
+                    break;
+                }
+                PreparedFile::ReadError => {
+                    report.scanned += 1;
+                    report.errors += 1;
+                    emit(on_progress, *orig_index, total, report, "读取失败，跳过");
+                }
+                PreparedFile::Ready(item) => {
+                    report.scanned += 1;
+                    if has_existing_rows
+                        && super::missing::relink(
+                            conn,
+                            options,
+                            item.pixiv_id,
+                            item.page,
+                            &item.hash,
+                            &item.display_path,
+                        )?
+                    {
+                        report.relinked += 1;
+                        emit(on_progress, *orig_index, total, report, "已更新文件位置");
+                        continue;
+                    }
+                    pending.push(item);
+                    emit(on_progress, *orig_index, total, report, "导入");
+                }
+            }
+        }
+
+        batch_slice.clear();
+        flush_pending(
+            conn,
+            &thumbnails_dir,
+            options.generate_thumbnails,
+            pending,
+            report,
+        );
+        Ok(())
+    };
 
     for (index, path) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -427,74 +633,26 @@ where
             break;
         }
 
-        report.scanned += 1;
-
-        // 关键性能点：先按路径查库，命中就完全不用读文件算哈希。
-        // 旧项目也是按 (artwork_id, path) 判重的，所以重复扫描已入库目录很快；
-        // 之前这里对每张图都读全文件算 SHA256，2000 张就是几十 GB 的读盘。
-        let display_path = path.to_string_lossy().to_string();
-        let known_path: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM images WHERE path = ?1)",
-                [&display_path],
-                |row| row.get(0),
-            )
-            .unwrap_or(false);
-        if known_path {
+        let display_path = path.to_string_lossy();
+        if known_paths.contains(display_path.as_ref()) {
+            report.scanned += 1;
             report.duplicates += 1;
             emit(&mut on_progress, index, total, &report, "已存在，跳过");
             continue;
         }
 
-        // 只有新文件才读内容算哈希；读盘在事务外，写锁里不做 IO
-        let hash = match file_sha256(path) {
-            Ok(value) => value,
-            Err(_) => {
-                report.errors += 1;
-                emit(&mut on_progress, index, total, &report, "读取失败，跳过");
-                continue;
+        new_batch.push((index, path));
+        if new_batch.len() >= BATCH_SIZE {
+            process_new_batch(&mut new_batch, &mut pending, &mut report, &mut on_progress)?;
+            if report.cancelled || cancel.load(Ordering::Relaxed) {
+                report.cancelled = true;
+                break;
             }
-        };
-
-        // 认不出 Pixiv ID 的本地图片也照样入库：ID 由内容哈希派生，页码按 0
-        let (pixiv_id, page) = match parse_pixiv_id(path) {
-            Some(parsed) => parsed,
-            None => (local_pixiv_id(&hash), 0),
-        };
-
-        if super::missing::relink(conn, options, pixiv_id, page, &hash, &display_path)? {
-            report.relinked += 1;
-            emit(&mut on_progress, index, total, &report, "已更新文件位置");
-            continue;
         }
-        let size = thumbnails::probe_size(path);
-        let title = path
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_string();
+    }
 
-        pending.push(PendingImage {
-            path: path.clone(),
-            display_path,
-            pixiv_id,
-            page,
-            hash,
-            title,
-            width: size.map(|value| value.0),
-            height: size.map(|value| value.1),
-        });
-
-        if pending.len() >= BATCH_SIZE {
-            flush_pending(
-                conn,
-                &thumbnails_dir,
-                options.generate_thumbnails,
-                &mut pending,
-                &mut report,
-            );
-        }
-        emit(&mut on_progress, index, total, &report, "导入");
+    if !new_batch.is_empty() && !report.cancelled && !cancel.load(Ordering::Relaxed) {
+        process_new_batch(&mut new_batch, &mut pending, &mut report, &mut on_progress)?;
     }
 
     // 取消时也把已经读好的这一批写进去：report 里的 imported 必须和库里一致

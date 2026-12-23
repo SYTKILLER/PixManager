@@ -52,6 +52,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [profile.dev]
 debug = false
 
+# 开发模式下对第三方依赖（image/sha2/zip/rusqlite 等）开启全速优化，
+# 避免 tauri dev 扫描/解码图片比 Release 慢 15–40 倍，同时保持本 crate 编译速度。
+[profile.dev.package."*"]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
