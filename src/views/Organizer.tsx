@@ -21,6 +21,7 @@ import type {
   OrganizeExecutionReport,
   OrganizePlanPreview,
   PageBasePreference,
+  SamePageConflictPolicy,
   SettingsInput,
   SettingsView,
   SourceDirConfig,
@@ -33,6 +34,11 @@ const PAGE_BASE_OPTIONS = [
   { value: "unknown", label: "自动判断（有歧义不重编号）" },
   { value: "zero_based", label: "已知 0-based（从 p0 开始）" },
   { value: "one_based", label: "已知 1-based（从 p1 开始）" },
+];
+
+const SAME_PAGE_POLICY_OPTIONS = [
+  { value: "keep_larger", label: "默认保留像素尺寸更大的图片（同像素按体积）" },
+  { value: "keep_both", label: "全部保留并标为冲突（人工逐条确认）" },
 ];
 
 const CONFLICT_LABEL: Record<string, string> = {
@@ -78,6 +84,7 @@ export function Organizer() {
   const [moveUnrecognized, setMoveUnrecognized] = useState(false);
   const [applyAutoZip, setApplyAutoZip] = useState(true);
   const [updateIndex, setUpdateIndex] = useState(true);
+  const [samePagePolicy, setSamePagePolicy] = useState<SamePageConflictPolicy>("keep_larger");
 
   const [busy, setBusy] = useState(false);
   const [executing, setExecuting] = useState(false);
@@ -174,6 +181,7 @@ export function Organizer() {
           move_unrecognized: moveUnrecognized,
           apply_auto_zip: applyAutoZip,
           update_index: updateIndex,
+          same_page_policy: samePagePolicy,
         },
       });
       setPreview(res);
@@ -444,6 +452,24 @@ export function Organizer() {
               >
                 移动整合（原文件进入恢复区）
               </TriButton>
+            </div>
+
+            <div className="flex flex-col gap-1.5 pt-1">
+              <label className="text-label font-medium text-text">同作品同页存在多个不同版本时</label>
+              <div className="max-w-md">
+                <Select
+                  ariaLabel="同页冲突处理策略"
+                  value={samePagePolicy}
+                  options={SAME_PAGE_POLICY_OPTIONS}
+                  onChange={(value) => {
+                    setSamePagePolicy(value as SamePageConflictPolicy);
+                    setPreview(null);
+                  }}
+                />
+              </div>
+              <span className="text-micro text-text-3">
+                较小版本不会直接删除：复制模式下保留在原位不触碰，移动模式下隔离至 _Duplicates_Trash（可撤销）。
+              </span>
             </div>
 
             <div className="flex flex-col gap-2 pt-1 text-label text-text-2">

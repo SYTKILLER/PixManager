@@ -41,6 +41,17 @@ pub struct SourceDirConfig {
     pub page_base: PageBasePreference,
 }
 
+/// 同作品同页内容不同时的冲突处理策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SamePageConflictPolicy {
+    /// 默认保留像素尺寸（宽×高）更大的版本（同像素时保留体积更大者）；次优版本移动模式下进隔离区、复制模式下跳过。
+    #[default]
+    KeepLarger,
+    /// 全部保留并记录冲突，跳过该作品待人工处理。
+    KeepBoth,
+}
+
 /// 整理任务请求参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizeRequest {
@@ -62,6 +73,9 @@ pub struct OrganizeRequest {
     /// 是否跳过已存在的目标冲突（绝不覆盖）。
     #[serde(default = "default_true")]
     pub update_index: bool,
+    /// 同页不同内容冲突的处理策略（默认保留像素尺寸更大者）。
+    #[serde(default)]
+    pub same_page_policy: SamePageConflictPolicy,
 }
 
 fn default_true() -> bool {
@@ -604,6 +618,12 @@ fn pick_best_author(files: &[ScannedFile]) -> String {
         .to_string()
 }
 
+fn file_pixel_area(path: &Path) -> u64 {
+    image::image_dimensions(path)
+        .map(|(w, h)| u64::from(w) * u64::from(h))
+        .unwrap_or(0)
+}
+
 fn file_image_meta_hint(path: &Path) -> String {
     let dim = image::image_dimensions(path)
         .map(|(w, h)| format!("{w}x{h}"))
@@ -898,21 +918,50 @@ pub fn build_plan(
                     continue;
                 }
                 if by_sha.len() > 1 {
-                    summary.same_page_conflicts += 1;
-                    conflicts.push(PlanConflict {
-                        conflict_type: "same_page_diff_content".to_string(),
-                        pixiv_id: Some(pixiv_id),
-                        page: None,
-                        paths: group
-                            .valid_zips
-                            .iter()
-                            .map(|z| z.path.to_string_lossy().into_owned())
-                            .collect(),
-                        detail: "同一作品存在多个内容不同的 ZIP 归档包，已全部保留待人工确认".to_string(),
-                    });
-                    continue;
-                }
-                if let Some((sha, mut list)) = by_sha.into_iter().next() {
+                    if req.same_page_policy == SamePageConflictPolicy::KeepLarger {
+                        // 按包内页数优先、其次文件字节大小择优保留更大 ZIP，其余按重复项隔离/跳过
+                        let mut reps: Vec<ScannedFile> = by_sha.into_values().flatten().collect();
+                        reps.sort_by(|a, b| {
+                            b.zip_page_count
+                                .unwrap_or(0)
+                                .cmp(&a.zip_page_count.unwrap_or(0))
+                                .then_with(|| b.size.cmp(&a.size))
+                                .then_with(|| a.path.cmp(&b.path))
+                        });
+                        let keep = reps.remove(0);
+                        for loser in reps {
+                            duplicates.push(PlannedDuplicate {
+                                pixiv_id,
+                                page: 0,
+                                sha256: loser.sha256.clone().unwrap_or_default(),
+                                kept_path: keep.path.to_string_lossy().into_owned(),
+                                duplicate_path: loser.path.to_string_lossy().into_owned(),
+                                size: loser.size,
+                                mtime: loser.mtime,
+                                action: if req.copy_only {
+                                    "skip".to_string()
+                                } else {
+                                    "trash".to_string()
+                                },
+                            });
+                        }
+                        kept_zip = Some(keep);
+                    } else {
+                        summary.same_page_conflicts += 1;
+                        conflicts.push(PlanConflict {
+                            conflict_type: "same_page_diff_content".to_string(),
+                            pixiv_id: Some(pixiv_id),
+                            page: None,
+                            paths: group
+                                .valid_zips
+                                .iter()
+                                .map(|z| z.path.to_string_lossy().into_owned())
+                                .collect(),
+                            detail: "同一作品存在多个内容不同的 ZIP 归档包，已全部保留待人工确认".to_string(),
+                        });
+                        continue;
+                    }
+                } else if let Some((sha, mut list)) = by_sha.into_iter().next() {
                     let keep = list.remove(0);
                     for dup in list {
                         duplicates.push(PlannedDuplicate {
@@ -1080,6 +1129,41 @@ pub fn build_plan(
                 break;
             }
             if by_sha.len() > 1 {
+                if req.same_page_policy == SamePageConflictPolicy::KeepLarger {
+                    // 按像素尺寸（宽×高）优先，其次文件大小（字节），自动择优保留更大版本；
+                    // 次优版本绝不硬删：移动模式进 _Duplicates_Trash，复制模式直接跳过。
+                    let mut all_versions: Vec<(u64, ScannedFile)> = by_sha
+                        .into_values()
+                        .flatten()
+                        .map(|f| (file_pixel_area(&f.path), f))
+                        .collect();
+                    all_versions.sort_by(|(area_a, a), (area_b, b)| {
+                        area_b
+                            .cmp(area_a)
+                            .then_with(|| b.size.cmp(&a.size))
+                            .then_with(|| a.path.cmp(&b.path))
+                    });
+                    let (_, keep) = all_versions.remove(0);
+                    for (_, loser) in all_versions {
+                        pending_dups.push(PlannedDuplicate {
+                            pixiv_id,
+                            page: norm_page,
+                            sha256: loser.sha256.clone().unwrap_or_default(),
+                            kept_path: keep.path.to_string_lossy().into_owned(),
+                            duplicate_path: loser.path.to_string_lossy().into_owned(),
+                            size: loser.size,
+                            mtime: loser.mtime,
+                            action: if req.copy_only {
+                                "skip".to_string()
+                            } else {
+                                "trash".to_string()
+                            },
+                        });
+                    }
+                    canonical_pages.push((norm_page, keep));
+                    continue;
+                }
+
                 let mut detail_parts = Vec::new();
                 let mut paths = Vec::new();
                 for list in by_sha.values() {
@@ -1904,6 +1988,7 @@ mod tests {
             move_unrecognized: false,
             apply_auto_zip: true,
             update_index: false,
+            same_page_policy: SamePageConflictPolicy::KeepBoth,
         };
         let err = build_plan(&req, &StorageRuleConfig::default(), None, None).unwrap_err();
         assert!(err.message.contains("重叠"));
@@ -1974,6 +2059,7 @@ mod tests {
             move_unrecognized: true, // 复制模式下必须被安全忽略
             apply_auto_zip: true,
             update_index: false,
+            same_page_policy: SamePageConflictPolicy::KeepBoth,
         };
         let rules = StorageRuleConfig::default();
         let plan = build_plan(&req, &rules, None, None).unwrap();
@@ -2041,6 +2127,7 @@ mod tests {
             move_unrecognized: true,
             apply_auto_zip: true,
             update_index: true,
+            same_page_policy: SamePageConflictPolicy::KeepLarger,
         };
         let rules = StorageRuleConfig {
             auto_zip_enabled: true,
@@ -2078,5 +2165,62 @@ mod tests {
         for p in 0..6 {
             assert!(src.join(format!("Comic_177777777_p{p}.jpg")).is_file());
         }
+    }
+
+    #[test]
+    fn keep_larger_policy_picks_higher_resolution_and_isolates_smaller() {
+        let dir = crate::db::tests::temp_dir("org_keep_larger");
+        let s1 = dir.join("S1");
+        let s2 = dir.join("S2");
+        let out = dir.join("Out");
+        std::fs::create_dir_all(&s1).unwrap();
+        std::fs::create_dir_all(&s2).unwrap();
+
+        // 生成两张真实 PNG：小图 10x10 vs 大图 40x30（同作品同页不同内容）
+        let small_path = s1.join("Art_199999999_p0.png");
+        let large_path = s2.join("Art_199999999_p0.png");
+        image::RgbImage::from_fn(10, 10, |x, y| image::Rgb([x as u8, y as u8, 1]))
+            .save(&small_path)
+            .unwrap();
+        image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([x as u8, y as u8, 2]))
+            .save(&large_path)
+            .unwrap();
+
+        let req = OrganizeRequest {
+            sources: vec![
+                SourceDirConfig {
+                    path: s1.to_string_lossy().into_owned(),
+                    page_base: PageBasePreference::Unknown,
+                },
+                SourceDirConfig {
+                    path: s2.to_string_lossy().into_owned(),
+                    page_base: PageBasePreference::Unknown,
+                },
+            ],
+            output_dir: out.to_string_lossy().into_owned(),
+            unrecognized_dir: None,
+            copy_only: false,
+            move_unrecognized: false,
+            apply_auto_zip: true,
+            update_index: false,
+            same_page_policy: SamePageConflictPolicy::KeepLarger,
+        };
+        let rules = StorageRuleConfig::default();
+        let plan = build_plan(&req, &rules, None, None).unwrap();
+        assert_eq!(plan.summary.same_page_conflicts, 0);
+        assert_eq!(plan.summary.single_works, 1);
+        assert_eq!(plan.summary.exact_duplicates, 1);
+        assert_eq!(plan.works[0].pages[0].src, large_path.to_string_lossy());
+        assert_eq!(plan.duplicates[0].duplicate_path, small_path.to_string_lossy());
+
+        let conn = db::init(&dir.join("lib.db")).unwrap();
+        let locks = ArtworkLocks::default();
+        let rep = execute_plan(&conn, &locks, &plan, None, |_| {}).unwrap();
+        assert_eq!(rep.works_succeeded, 1);
+        assert_eq!(rep.duplicates_trashed, 1);
+        assert_eq!(
+            image::image_dimensions(Path::new(&plan.works[0].target_path)).unwrap(),
+            (40, 30)
+        );
     }
 }

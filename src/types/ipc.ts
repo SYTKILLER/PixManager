@@ -836,6 +836,8 @@ export interface BookmarkSyncCheckResponse {
 
 export type PageBasePreference = "unknown" | "zero_based" | "one_based";
 
+export type SamePageConflictPolicy = "keep_larger" | "keep_both";
+
 export interface SourceDirConfig {
   path: string;
   page_base: PageBasePreference;
@@ -849,6 +851,7 @@ export interface OrganizeRequest {
   move_unrecognized: boolean;
   apply_auto_zip: boolean;
   update_index: boolean;
+  same_page_policy?: SamePageConflictPolicy;
 }
 
 export interface OrganizeSummary {
