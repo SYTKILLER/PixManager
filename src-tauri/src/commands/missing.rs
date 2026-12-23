@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::scanner::{ScanOptions, ScanReport};
@@ -17,28 +17,12 @@ pub struct MissingFile {
 }
 
 fn in_scope(path: &Path, options: &ScanOptions) -> bool {
-    let Ok(relative) = path.strip_prefix(&options.root) else {
-        return false;
-    };
-    options.root.is_absolute()
-        && path.file_name().is_some()
-        && (options.recursive || path.parent() == Some(options.root.as_path()))
-        && relative.components().all(|part| {
-            matches!(part, Component::Normal(name)
-            if !name.to_string_lossy().starts_with(".pixowo-ugoira-"))
-        })
+    crate::core::storage::is_physical_path_in_scope(path, &options.root, options.recursive)
 }
 
 // 父目录无法读取时不能把整批记录视为已删除，例如移动磁盘离线或目录权限变化。
 fn absent(path: &Path) -> std::io::Result<bool> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::read_dir(path.parent().unwrap())?;
-            Ok(true)
-        }
-        Err(e) => Err(e),
-    }
+    crate::core::storage::is_physical_absent(path)
 }
 
 pub(super) fn review(
@@ -49,8 +33,11 @@ pub(super) fn review(
     report: &mut ScanReport,
 ) -> AppResult<()> {
     let seen: HashSet<_> = files.iter().map(PathBuf::as_path).collect();
-    let mut stmt =
-        conn.prepare("SELECT id, artwork_id, page, path FROM images ORDER BY artwork_id, page")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, artwork_id, page, path, storage_type, archive_path, entry_path
+           FROM images
+          ORDER BY artwork_id, page",
+    )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         if cancel.load(Ordering::Relaxed) {
@@ -62,11 +49,20 @@ pub(super) fn review(
             .get_ref(3)?
             .as_str()
             .map_err(|_| AppError::invalid("图片路径无效"))?;
-        let path = Path::new(raw);
-        if seen.contains(path) || !in_scope(path, options) {
+        let storage_type: Option<String> = row.get(4)?;
+        let archive_path: Option<String> = row.get(5)?;
+        let entry_path: Option<String> = row.get(6)?;
+        let location = crate::core::storage::ImageLocation::from_row(
+            raw,
+            storage_type.as_deref(),
+            archive_path.as_deref(),
+            entry_path.as_deref(),
+        );
+        let physical = location.physical_path();
+        if seen.contains(physical) || !in_scope(physical, options) {
             continue;
         }
-        match absent(path) {
+        match absent(physical) {
             Ok(true) => report.missing.push(MissingFile {
                 id: row.get(0)?,
                 artwork_id: row.get(1)?,
@@ -105,7 +101,7 @@ pub(super) fn relink(
     let old: Option<(i64, i64, String)> = conn
         .query_row(
             "SELECT i.id, a.id, i.path FROM artworks a JOIN images i ON i.artwork_id=a.id
-         WHERE a.pixiv_id=?1 AND i.page=?2 AND i.sha256=?3",
+         WHERE a.pixiv_id=?1 AND i.page=?2 AND i.sha256=?3 AND COALESCE(i.storage_type, 'file') = 'file'",
             params![pixiv_id, page, hash],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -148,8 +144,24 @@ pub(super) fn cleanup(
         if cancel.load(Ordering::Relaxed) {
             return Err(AppError::cancelled());
         }
-        let path = Path::new(&entry.path);
-        if !in_scope(path, options) || !matches!(absent(path), Ok(true)) {
+        let stored: Option<(Option<String>, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT storage_type, archive_path, entry_path FROM images WHERE id=?1 AND artwork_id=?2",
+                params![entry.id, entry.artwork_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((storage_type, archive_path, entry_path)) = stored else {
+            return Err(stale());
+        };
+        let location = crate::core::storage::ImageLocation::from_row(
+            &entry.path,
+            storage_type.as_deref(),
+            archive_path.as_deref(),
+            entry_path.as_deref(),
+        );
+        let physical = location.physical_path();
+        if !in_scope(physical, options) || !matches!(absent(physical), Ok(true)) {
             return Err(stale());
         }
         groups
@@ -325,6 +337,35 @@ mod tests {
         assert_eq!((page, total), (1, 2));
         assert_eq!(PathBuf::from(path), second);
         assert!(run(&conn, &options).missing.is_empty());
+    }
+
+    #[test]
+    fn zip_archived_pages_are_never_falsely_reported_missing() {
+        let (_dir, conn, options) = fixture();
+        let archive = options.root.join("sample_99999999.zip");
+        std::fs::write(&archive, b"zip-bytes").unwrap();
+        conn.execute(
+            "INSERT INTO artworks (pixiv_id, title, storage_mode, local_path) VALUES (99999999, 'zip', 'zip', ?1)",
+            [archive.to_string_lossy().to_string()],
+        )
+        .unwrap();
+        let aid: i64 = conn
+            .query_row("SELECT id FROM artworks WHERE pixiv_id = 99999999", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO images (artwork_id, page, path, storage_type, archive_path, entry_path)
+             VALUES (?1, 0, 'zip:99999999_p0.jpg', 'zip', ?2, '99999999_p0.jpg')",
+            params![aid, archive.to_string_lossy().to_string()],
+        )
+        .unwrap();
+
+        let report = run(&conn, &options);
+        assert!(report.missing.is_empty(), "存在的 ZIP 归档不应被误报为丢失");
+
+        // ZIP 文件本身被移走后才报告丢失
+        std::fs::remove_file(&archive).unwrap();
+        let report2 = run(&conn, &options);
+        assert_eq!(report2.missing.len(), 1);
     }
 
     #[test]

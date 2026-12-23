@@ -42,6 +42,7 @@ pub fn run() {
         .manage(commands::StartupNotice::default())
         .manage(commands::online::OnlineClient::default())
         .manage(commands::web_login::WebLoginState::default())
+        .manage(core::journal::ArtworkLocks::default())
         .setup(|app| {
             // 便携数据目录：先把目录铺好，并把旧的 settings.json 复制过来一份，
             // 避免换到 exe 旁以后图片目录/代理/token 全部丢失（库不迁移）。
@@ -52,18 +53,36 @@ pub fn run() {
                 }
             }
 
-            // 老库升级：启动时补跑一次幂等迁移（只建表/补列/丢掉旧索引，
-            // 不做全库去重）。修掉旧索引时留个提示，让用户跑一次「校验图片」。
+            // 老库升级 + 启动崩溃恢复：先完成版本化迁移与备份，再幂等恢复未完成的文件操作。
             if let Ok(path) = platform::paths::db_path() {
                 if path.is_file() {
-                    if let Ok((_, legacy)) = db::ensure_ready(&path) {
-                        if legacy {
-                            if let Ok(mut guard) = app.state::<commands::StartupNotice>().0.lock() {
-                                *guard = Some(
+                    match db::ensure_ready(&path) {
+                        Ok((conn, legacy)) => {
+                            let mut notices = Vec::new();
+                            if legacy {
+                                notices.push(
                                     "检测到旧版本数据库：已移除「按图片内容去重」的旧索引。\
                                      旧版本曾因此丢掉跨作品共用的图片，建议运行一次「校验图片」补齐。"
                                         .to_string(),
                                 );
+                            }
+                            if let Ok(rec) = core::journal::recover_incomplete_ops(&conn) {
+                                if rec.scanned > 0 {
+                                    notices.push(format!(
+                                        "启动恢复：已处理 {} 项未完成的文件操作（收尾 {} · 回滚 {} · 待人工检查 {}）。",
+                                        rec.scanned, rec.completed, rec.rolled_back, rec.needs_attention
+                                    ));
+                                }
+                            }
+                            if !notices.is_empty() {
+                                if let Ok(mut guard) = app.state::<commands::StartupNotice>().0.lock() {
+                                    *guard = Some(notices.join("\n"));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut guard) = app.state::<commands::StartupNotice>().0.lock() {
+                                *guard = Some(err.message);
                             }
                         }
                     }

@@ -180,7 +180,7 @@ fn collect_files(options: &ScanOptions, errors: &mut usize) -> Vec<PathBuf> {
         .into_iter()
         .filter_entry(|entry| {
             !entry.file_type().is_dir()
-                || !entry.file_name().to_string_lossy().starts_with(".pixowo-ugoira-")
+                || !crate::core::storage::is_internal_dir_name(&entry.file_name().to_string_lossy())
         })
         .filter_map(|entry| entry.map_err(|_| *errors += 1).ok())
         .filter(|entry| entry.file_type().is_file())
@@ -295,9 +295,10 @@ fn flush_batch(
                 continue;
             }
 
+            let (file_size, mtime) = crate::core::storage::file_stat(&item.path);
             let inserted_rows = tx.execute(
-                "INSERT OR IGNORE INTO images (artwork_id, page, path, width, height, sha256)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR IGNORE INTO images (artwork_id, page, path, width, height, sha256, storage_type, file_size, mtime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'file', ?7, ?8)",
                 rusqlite::params![
                     artwork_id,
                     item.page,
@@ -305,6 +306,8 @@ fn flush_batch(
                     item.width,
                     item.height,
                     item.hash,
+                    file_size,
+                    mtime,
                 ],
             )?;
 
