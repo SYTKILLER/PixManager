@@ -1152,88 +1152,100 @@ pub fn build_plan(
                 canonical_pages.push((norm_page, bucket.remove(0)));
                 continue;
             }
-            // KeepLarger 快路径：仅读取轻量图片头尺寸与文件大小即可确定保留项，
-            // 无需在 Dry-Run 阶段对海量重复图全量读盘算 SHA256！
+            // 严格 SHA256 复核（P2-03 优化：先按文件大小预分桶，字节数不同必然 SHA256 不同；
+            // 仅对字节数相同的候选计算/查缓存 SHA256，只有 SHA256 完全一致才认定为「精确重复」！）
+            let mut size_counts: HashMap<u64, usize> = HashMap::new();
+            for item in &bucket {
+                *size_counts.entry(item.size).or_insert(0) += 1;
+            }
+
+            let mut by_content: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
+            for (idx, mut item) in bucket.into_iter().enumerate() {
+                let key = if size_counts.get(&item.size).copied().unwrap_or(0) > 1 {
+                    if item.sha256.is_none() {
+                        if let Some(hit) = cached_sha(&item) {
+                            item.sha256 = Some(hit);
+                        } else {
+                            match journal::file_sha256(&item.path) {
+                                Ok(h) => item.sha256 = Some(h),
+                                Err(err) => {
+                                    hash_error = true;
+                                    warnings.push(format!("计算哈希失败 {}：{err}", item.path.display()));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    format!("sha:{}", item.sha256.as_deref().unwrap_or_default())
+                } else {
+                    // 字节数唯一：无需读全文件即可 100% 确定与其他文件 SHA256 不同
+                    format!("uniq:{}:{}", item.size, idx)
+                };
+                by_content.entry(key).or_default().push(item);
+            }
+            if hash_error {
+                break;
+            }
+
+            // 第 1 步：先把真正 SHA256 完全一致的副本合并为「精确重复」
+            let mut distinct_versions: Vec<ScannedFile> = Vec::with_capacity(by_content.len());
+            for (key, mut list) in by_content {
+                let keep = list.remove(0);
+                if key.starts_with("sha:") {
+                    let sha = keep.sha256.clone().unwrap_or_default();
+                    for dup in list {
+                        pending_dups.push(PlannedDuplicate {
+                            pixiv_id,
+                            page: norm_page,
+                            sha256: sha.clone(),
+                            kept_path: keep.path.to_string_lossy().into_owned(),
+                            duplicate_path: dup.path.to_string_lossy().into_owned(),
+                            size: dup.size,
+                            mtime: dup.mtime,
+                            action: if req.copy_only {
+                                "skip".to_string()
+                            } else {
+                                "trash".to_string()
+                            },
+                        });
+                    }
+                }
+                distinct_versions.push(keep);
+            }
+
+            if distinct_versions.len() == 1 {
+                canonical_pages.push((norm_page, distinct_versions.remove(0)));
+                continue;
+            }
+
+            // 第 2 步：仍剩余多个 SHA256 不同的版本（内容确实不同！）
             if req.same_page_policy == SamePageConflictPolicy::KeepLarger {
-                let mut all_versions: Vec<(u64, ScannedFile)> = bucket
+                let mut with_area: Vec<(u64, ScannedFile)> = distinct_versions
                     .into_iter()
                     .map(|f| (file_pixel_area(&f.path), f))
                     .collect();
-                all_versions.sort_by(|(area_a, a), (area_b, b)| {
+                with_area.sort_by(|(area_a, a), (area_b, b)| {
                     area_b
                         .cmp(area_a)
                         .then_with(|| b.size.cmp(&a.size))
                         .then_with(|| a.path.cmp(&b.path))
                 });
-                let (_, keep) = all_versions.remove(0);
-                for (_, loser) in all_versions {
-                    let sha = loser
-                        .sha256
-                        .clone()
-                        .or_else(|| cached_sha(&loser))
-                        .unwrap_or_default();
-                    pending_dups.push(PlannedDuplicate {
-                        pixiv_id,
-                        page: norm_page,
-                        sha256: sha,
-                        kept_path: keep.path.to_string_lossy().into_owned(),
-                        duplicate_path: loser.path.to_string_lossy().into_owned(),
-                        size: loser.size,
-                        mtime: loser.mtime,
-                        action: if req.copy_only {
-                            "skip".to_string()
-                        } else {
-                            "trash".to_string()
-                        },
-                    });
-                }
-                canonical_pages.push((norm_page, keep));
-                continue;
-            }
-            // KeepBoth 模式：计算精确 SHA256 区分「真重复」vs「同页不同内容」（优先复用 SQLite 缓存）
-            let mut by_sha: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
-            for mut item in bucket {
-                if item.sha256.is_none() {
-                    if let Some(hit) = cached_sha(&item) {
-                        item.sha256 = Some(hit);
-                    } else {
-                        match journal::file_sha256(&item.path) {
-                            Ok(h) => item.sha256 = Some(h),
-                            Err(err) => {
-                                hash_error = true;
-                                warnings.push(format!("计算哈希失败 {}：{err}", item.path.display()));
-                                break;
-                            }
-                        }
-                    }
-                }
-                let h = item.sha256.clone().unwrap_or_default();
-                by_sha.entry(h).or_default().push(item);
-            }
-            if hash_error {
-                break;
-            }
-            if by_sha.len() > 1 {
-                if req.same_page_policy == SamePageConflictPolicy::KeepLarger {
-                    // 按像素尺寸（宽×高）优先，其次文件大小（字节），自动择优保留更大版本；
-                    // 次优版本绝不硬删：移动模式进 _Duplicates_Trash，复制模式直接跳过。
-                    let mut all_versions: Vec<(u64, ScannedFile)> = by_sha
-                        .into_values()
-                        .flatten()
-                        .map(|f| (file_pixel_area(&f.path), f))
-                        .collect();
-                    all_versions.sort_by(|(area_a, a), (area_b, b)| {
-                        area_b
-                            .cmp(area_a)
-                            .then_with(|| b.size.cmp(&a.size))
-                            .then_with(|| a.path.cmp(&b.path))
-                    });
-                    let (_, keep) = all_versions.remove(0);
-                    for (_, loser) in all_versions {
+                let max_area = with_area[0].0;
+                let same_max_count = with_area.iter().filter(|(a, _)| *a == max_area).count();
+                // 仅当像素尺寸明确分出大小（唯一最大分辨率，如原图 vs 低清缩略图）时才自动择优；
+                // 若最大分辨率并列（例如同尺寸不同表情/差分图）且 SHA256 不同，绝不误当作重复丢弃，保留冲突待人工确认！
+                if max_area > 0 && same_max_count == 1 {
+                    let (_, keep) = with_area.remove(0);
+                    for (_, loser) in with_area {
+                        let sha = loser
+                            .sha256
+                            .clone()
+                            .or_else(|| cached_sha(&loser))
+                            .unwrap_or_default();
                         pending_dups.push(PlannedDuplicate {
                             pixiv_id,
                             page: norm_page,
-                            sha256: loser.sha256.clone().unwrap_or_default(),
+                            sha256: sha,
                             kept_path: keep.path.to_string_lossy().into_owned(),
                             duplicate_path: loser.path.to_string_lossy().into_owned(),
                             size: loser.size,
@@ -1248,51 +1260,31 @@ pub fn build_plan(
                     canonical_pages.push((norm_page, keep));
                     continue;
                 }
+                distinct_versions = with_area.into_iter().map(|(_, f)| f).collect();
+            }
 
-                let mut detail_parts = Vec::new();
-                let mut paths = Vec::new();
-                for list in by_sha.values() {
-                    let rep = &list[0];
-                    paths.push(rep.path.to_string_lossy().into_owned());
-                    detail_parts.push(format!(
-                        "{}（{}）",
-                        rep.path.file_name().unwrap_or_default().to_string_lossy(),
-                        file_image_meta_hint(&rep.path)
-                    ));
-                }
-                page_conflicts.push(PlanConflict {
-                    conflict_type: "same_page_diff_content".to_string(),
-                    pixiv_id: Some(pixiv_id),
-                    page: Some(norm_page),
-                    paths,
-                    detail: format!(
-                        "同页存在 {} 个内容不同的版本，已全部保留供人工择优：{}",
-                        by_sha.len(),
-                        detail_parts.join(" vs ")
-                    ),
-                });
-                continue;
+            let mut detail_parts = Vec::new();
+            let mut paths = Vec::new();
+            for rep in &distinct_versions {
+                paths.push(rep.path.to_string_lossy().into_owned());
+                detail_parts.push(format!(
+                    "{}（{}）",
+                    rep.path.file_name().unwrap_or_default().to_string_lossy(),
+                    file_image_meta_hint(&rep.path)
+                ));
             }
-            if let Some((sha, mut list)) = by_sha.into_iter().next() {
-                let keep = list.remove(0);
-                for dup in list {
-                    pending_dups.push(PlannedDuplicate {
-                        pixiv_id,
-                        page: norm_page,
-                        sha256: sha.clone(),
-                        kept_path: keep.path.to_string_lossy().into_owned(),
-                        duplicate_path: dup.path.to_string_lossy().into_owned(),
-                        size: dup.size,
-                        mtime: dup.mtime,
-                        action: if req.copy_only {
-                            "skip".to_string()
-                        } else {
-                            "trash".to_string()
-                        },
-                    });
-                }
-                canonical_pages.push((norm_page, keep));
-            }
+            page_conflicts.push(PlanConflict {
+                conflict_type: "same_page_diff_content".to_string(),
+                pixiv_id: Some(pixiv_id),
+                page: Some(norm_page),
+                paths,
+                detail: format!(
+                    "同页存在 {} 个 SHA256 不同的版本（疑似表情差分或不同版本），已全部保留：{}",
+                    distinct_versions.len(),
+                    detail_parts.join(" vs ")
+                ),
+            });
+            continue;
         }
 
         if hash_error {
@@ -2307,5 +2299,17 @@ mod tests {
             image::image_dimensions(Path::new(&plan.works[0].target_path)).unwrap(),
             (40, 30)
         );
+
+        // 同尺寸但 SHA256 不同（例如表情差分）绝不能当作精确重复丢弃，必须保留冲突
+        let v1 = s1.join("Expr_199999998_p0.png");
+        let v2 = s2.join("Expr_199999998_p0.png");
+        image::RgbImage::from_fn(20, 20, |x, y| image::Rgb([x as u8, y as u8, 10]))
+            .save(&v1)
+            .unwrap();
+        image::RgbImage::from_fn(20, 20, |x, y| image::Rgb([x as u8, y as u8, 200]))
+            .save(&v2)
+            .unwrap();
+        let plan2 = build_plan(&req, &rules, None, None).unwrap();
+        assert_eq!(plan2.summary.same_page_conflicts, 1);
     }
 }

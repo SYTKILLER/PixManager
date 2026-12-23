@@ -104,11 +104,42 @@ fn clean_title(raw: &str) -> Option<String> {
     }
 }
 
-/// 解析类似 `12345678_p0` / `12345678p12` 的显式页码后缀。
+/// 剥离文件名末尾因重复下载/系统防重名附加的副本后缀（如 `_1`、`_2`、` (1)`），
+/// 仅用于辅助识别 `标题_105063430_p2_1.png` 这类「显式页码后带副本编号」的文件名。
+fn strip_trailing_copy_suffix(stem: &str) -> Option<&str> {
+    if let Some(open) = stem.rfind(" (") {
+        if stem.ends_with(')') {
+            let num = &stem[open + 2..stem.len() - 1];
+            if !num.is_empty() && num.len() <= 3 && num.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(&stem[..open]);
+            }
+        }
+    }
+    if let Some(pos) = stem.rfind('_') {
+        let tail = &stem[pos + 1..];
+        if !tail.is_empty() && tail.len() <= 2 && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(&stem[..pos]);
+        }
+    }
+    None
+}
+
+/// 解析类似 `12345678_p0` / `12345678p12` / `12345678_p2_1` 的显式页码后缀。
 ///
 /// 允许带 `_p` / `p` 时识别 6..=10 位 ID（兼容早期 6 位 Pixiv 作品）；
 /// 页码部分必须为纯数字且前面紧密贴合 ID（避免把 `2026_part2` 之类误判为 ID）。
 fn parse_explicit_page_stem(stem: &str) -> Option<(usize, i64, i64, ParseRule)> {
+    if let Some(res) = parse_explicit_page_stem_exact(stem) {
+        return Some(res);
+    }
+    // 兼容 `Neuro Juice_105063430_p2_1.png` / `Endfield_147311830_p14_1.jpg` 等带尾部副本序号的真实文件
+    if let Some(base) = strip_trailing_copy_suffix(stem) {
+        return parse_explicit_page_stem_exact(base);
+    }
+    None
+}
+
+fn parse_explicit_page_stem_exact(stem: &str) -> Option<(usize, i64, i64, ParseRule)> {
     let bytes = stem.as_bytes();
     // 从右向左找最后一个纯数字后缀
     let mut end = bytes.len();
@@ -374,5 +405,18 @@ mod tests {
         let e2 = parse_path(p2).unwrap();
         assert_eq!(e2.pixiv_id, 98765432);
         assert_eq!(e2.page, 3);
+
+        // 带尾部副本编号的显式页码（如 `_p14_1` / `_p2_1`）必须识别真实页码，不能塌陷到 p0
+        let p3 = Path::new(r"E:\Pictures\Pixiv\Documented\Endfield Rossi Cute!!!!!!!!!!_147311830_p14_1.jpg");
+        let e3 = parse_path(p3).unwrap();
+        assert_eq!(e3.pixiv_id, 147311830);
+        assert_eq!(e3.page, 14);
+        assert!(e3.has_explicit_page);
+
+        let p4 = Path::new(r"E:\Pictures\Pixiv\Documented\Neuro Juice_105063430_p2_1.png");
+        let e4 = parse_path(p4).unwrap();
+        assert_eq!(e4.pixiv_id, 105063430);
+        assert_eq!(e4.page, 2);
+        assert!(e4.has_explicit_page);
     }
 }
