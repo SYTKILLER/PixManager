@@ -4,5 +4,6 @@ pub mod integrity;
 pub mod journal;
 pub mod naming;
 pub mod page_index;
+pub mod scheduler;
 pub mod storage;
 pub mod template;

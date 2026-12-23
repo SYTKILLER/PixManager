@@ -106,6 +106,11 @@ export const CMD = {
   muteRemoveTag: "mute_remove_tag",
   muteAddUser: "mute_add_user",
   muteRemoveUser: "mute_remove_user",
+  // 统一持久化下载队列
+  queueList: "queue_list",
+  queueConfirmBatch: "queue_confirm_batch",
+  queueAction: "queue_action",
+  queueCheckIntegrity: "queue_check_integrity",
 } as const;
 
 /** 事件名唯一真源；Rust 侧常量见 commands 模块的 `*_EVENT`。 */

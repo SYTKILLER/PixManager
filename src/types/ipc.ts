@@ -668,3 +668,82 @@ export interface ImportLegacyArgs {
   includeThumbs: boolean;
   includeMetadata: boolean;
 }
+
+export type QueueSource =
+  | "manual"
+  | "text_import"
+  | "bookmark_batch"
+  | "auto_sync"
+  | "subscription"
+  | "repair";
+
+export interface QueueRow {
+  id: number;
+  pixiv_id: number;
+  batch_id: number | null;
+  source: string;
+  account_id: string | null;
+  library_root_snapshot: string | null;
+  state: string;
+  attempts: number;
+  next_retry_at: string | null;
+  last_error: string | null;
+  title: string | null;
+  thumb_url: string | null;
+  is_r18: boolean;
+  remote_page_count: number | null;
+  missing_pages: number[] | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QueueSummary {
+  total: number;
+  pending: number;
+  running: number;
+  paused: number;
+  retry_wait: number;
+  failed: number;
+  completed: number;
+  cancelled: number;
+}
+
+export interface QueueListResponse {
+  items: QueueRow[];
+  summary: QueueSummary;
+}
+
+export interface BatchItemInput {
+  pixiv_id: number;
+  title: string | null;
+  thumb_url: string | null;
+  is_r18: boolean;
+  remote_page_count: number | null;
+  missing_pages: number[] | null;
+}
+
+export interface ConfirmBatchReport {
+  batch_id: number;
+  enqueued: number;
+  skipped_existing: number;
+}
+
+export type ArtworkIntegrityStatus =
+  | { kind: "not_downloaded" }
+  | { kind: "already_complete" }
+  | { kind: "confirmed_missing_pages"; local_pages: number; remote_total: number; missing_pages: number[] }
+  | { kind: "remote_count_unknown"; local_pages: number }
+  | { kind: "page_ambiguous"; local_pages: number; reason: string }
+  | { kind: "file_corrupted"; detail: string }
+  | { kind: "storage_offline"; root: string }
+  | { kind: "work_unavailable"; has_local_files: boolean }
+  | { kind: "running" }
+  | { kind: "in_queue" };
+
+export interface ArtworkIntegrityReport {
+  pixiv_id: number;
+  status: ArtworkIntegrityStatus;
+  storage_mode: string | null;
+  remote_page_count: number | null;
+  local_valid_pages: number;
+}

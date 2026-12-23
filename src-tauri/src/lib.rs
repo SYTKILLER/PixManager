@@ -74,6 +74,13 @@ pub fn run() {
                                     ));
                                 }
                             }
+                            if let Ok(reset_jobs) = core::scheduler::recover_running_jobs(&conn) {
+                                if reset_jobs > 0 {
+                                    notices.push(format!(
+                                        "下载队列恢复：已将 {reset_jobs} 项中断任务重置为等待状态。"
+                                    ));
+                                }
+                            }
                             if !notices.is_empty() {
                                 if let Ok(mut guard) = app.state::<commands::StartupNotice>().0.lock() {
                                     *guard = Some(notices.join("\n"));
@@ -162,6 +169,10 @@ pub fn run() {
             commands::online::online_user_avatar,
             commands::online::online_user_detail,
             commands::online::online_user_illusts,
+            commands::queue::queue_action,
+            commands::queue::queue_check_integrity,
+            commands::queue::queue_confirm_batch,
+            commands::queue::queue_list,
             commands::scan::default_scan_root,
             commands::scan::open_in_folder,
             commands::scan::pick_directory,

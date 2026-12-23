@@ -9,6 +9,7 @@ mod missing;
 pub mod mute;
 mod download_meter;
 pub mod online;
+pub mod queue;
 pub mod scan;
 pub mod scanner;
 pub mod settings;

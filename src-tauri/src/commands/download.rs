@@ -586,32 +586,40 @@ pub fn import_downloaded(
 /// 一批处理完会接着取下一批，直到队列里没有可处理项。
 pub const QUEUE_CHUNK: i64 = 500;
 
-/// 队列里还没处理掉的总量（跨多次检查累计）。
+/// 订阅队列里还没处理掉的总量（严格按 `source = 'subscription'` 隔离，解决 P0-06）。
 pub fn queue_len(conn: &Connection) -> AppResult<usize> {
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM download_queue", [], |row| row.get(0))?;
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM download_queue
+          WHERE COALESCE(source, 'subscription') = 'subscription'
+            AND COALESCE(NULLIF(state, ''), status) NOT IN ('completed', 'cancelled')",
+        [],
+        |row| row.get(0),
+    )?;
     Ok(count as usize)
 }
 
-/// 把作品加入下载队列（已存在则忽略）。
+/// 把订阅作品加入下载队列（显式标记 `source = 'subscription'`，已存在则忽略）。
 pub fn enqueue(conn: &Connection, pixiv_id: i64) -> AppResult<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO download_queue (pixiv_id) VALUES (?1)",
+        "INSERT OR IGNORE INTO download_queue (pixiv_id, source, status, state)
+         VALUES (?1, 'subscription', 'pending', 'pending')",
         [pixiv_id],
     )?;
     Ok(())
 }
 
-/// 取出可以立即处理的作品：`pending` 或已到重试时间的 `failed`。
-///
-/// 先处理 `pending`：429 或网络失败的项会留在开头，否则进度一直显示
-/// 「已下载 0」，看起来像卡住。
+/// 取出订阅流程可以立即处理的作品（严格隔离来源，绝不吞掉手动/导入/收藏批次或已暂停项）。
 pub fn pending_queue(conn: &Connection, limit: i64) -> AppResult<Vec<i64>> {
     let mut stmt = conn.prepare(
-        "SELECT pixiv_id FROM download_queue
-         WHERE status IN ('pending', 'failed')
-           AND (next_retry_at IS NULL OR next_retry_at <= datetime('now'))
-         ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id ASC
-         LIMIT ?1",
+        "SELECT q.pixiv_id
+           FROM download_queue q
+           LEFT JOIN download_batches b ON b.id = q.batch_id
+          WHERE COALESCE(q.source, 'subscription') = 'subscription'
+            AND COALESCE(NULLIF(q.state, ''), q.status) IN ('pending', 'failed', 'retry_wait')
+            AND (q.next_retry_at IS NULL OR q.next_retry_at <= datetime('now'))
+            AND (q.batch_id IS NULL OR b.confirmed_at IS NOT NULL)
+          ORDER BY CASE COALESCE(NULLIF(q.state, ''), q.status) WHEN 'pending' THEN 0 ELSE 1 END, q.id ASC
+          LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit], |row| row.get::<_, i64>(0))?;
     let mut out = Vec::new();
@@ -633,6 +641,7 @@ pub fn fail_queue_item(conn: &Connection, pixiv_id: i64, error: &str) -> AppResu
     conn.execute(
         "UPDATE download_queue SET
             status = 'failed',
+            state = 'retry_wait',
             attempts = attempts + 1,
             last_error = ?2,
             updated_at = datetime('now'),
@@ -977,5 +986,23 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM artworks", [], |row| row.get(0))
             .unwrap();
         assert_eq!(artworks, 2);
+    }
+
+    #[test]
+    fn subscription_queue_ignores_other_sources_paused_and_unconfirmed() {
+        let dir = crate::db::tests::temp_dir("sub-isolation");
+        let conn = crate::db::init(&dir.join("library.db")).unwrap();
+        enqueue(&conn, 101).unwrap();
+        conn.execute(
+            "INSERT INTO download_queue (pixiv_id, source, status, state) VALUES (102, 'text_import', 'pending', 'pending')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO download_queue (pixiv_id, source, status, state) VALUES (103, 'subscription', 'paused', 'paused')",
+            [],
+        ).unwrap();
+        assert_eq!(queue_len(&conn).unwrap(), 2, "仅统计 subscription 来源未结束项");
+        let picked = pending_queue(&conn, 50).unwrap();
+        assert_eq!(picked, vec![101], "订阅消费器绝不能吞掉 text_import 或已暂停任务");
     }
 }

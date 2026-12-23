@@ -422,6 +422,12 @@ pub fn image_source_dir() -> AppResult<Option<String>> {
     Ok(non_empty(read_file()?.image_source_dir))
 }
 
+/// 当前激活的账号 ID（多账号队列与同步节点隔离用）。
+pub fn active_account_id() -> AppResult<Option<String>> {
+    let _guard = lock_settings_io();
+    Ok(non_empty(read_file()?.active_account_id))
+}
+
 pub(super) fn ffmpeg_dir() -> AppResult<Option<String>> {
     let _guard = lock_settings_io();
     Ok(non_empty(read_file()?.ffmpeg_dir))
