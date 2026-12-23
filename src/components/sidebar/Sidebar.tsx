@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   Bookmark,
+  FolderCog,
   FolderOpen,
   Heart,
   Images,
@@ -30,6 +31,7 @@ const NAV: ReadonlyArray<{ key: ViewKey; label: string; Icon: LucideIcon }> = [
   { key: "favorites", label: "本地收藏", Icon: Heart },
   { key: "bookmarkSubs", label: "收藏订阅", Icon: Bookmark },
   { key: "local", label: "本地作品", Icon: FolderOpen },
+  { key: "organizer", label: "本地整理", Icon: FolderCog },
 ];
 
 export function Sidebar() {

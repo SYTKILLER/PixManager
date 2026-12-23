@@ -6,6 +6,7 @@ pub mod integrity;
 pub mod journal;
 pub mod link_import;
 pub mod naming;
+pub mod organizer;
 pub mod page_index;
 pub mod scheduler;
 pub mod storage;

@@ -18,7 +18,7 @@ export { isTaskActive, isTaskTerminal } from "../lib/taskTimeline";
 // 扫描结果是任务链路的 IPC 返回类型，统一放在 types/ipc.ts；这里保留旧导出路径。
 export type { ScanResult };
 
-export type ViewKey = "gallery" | "authors" | "tags" | "favorites" | "bookmarkSubs" | "local";
+export type ViewKey = "gallery" | "authors" | "tags" | "favorites" | "bookmarkSubs" | "local" | "organizer";
 /** 顶栏被页面自己的搜索框接管的视图 */
 export type PageSearchKey = "authors" | "tags" | "favorites" | "bookmarkSubs";
 export type Theme = "light" | "dark" | "system";
@@ -391,6 +391,7 @@ export const useUi = create<UiState>()(
         favorites: 0,
         bookmarkSubs: 0,
         local: 0,
+        organizer: 0,
       },
       onlineViewActivate: {
         recommended: 0,

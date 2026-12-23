@@ -126,6 +126,14 @@ export const CMD = {
   bookmarkSyncCheck: "bookmark_sync_check",
   bookmarkSyncPending: "bookmark_sync_pending",
   bookmarkSyncResolve: "bookmark_sync_resolve",
+  // 本地非结构化图库整理工作台
+  organizerDryRun: "organizer_dry_run",
+  organizerExportPlan: "organizer_export_plan",
+  organizerExecute: "organizer_execute",
+  organizerCancel: "organizer_cancel",
+  organizerUndoJob: "organizer_undo_job",
+  organizerListConflicts: "organizer_list_conflicts",
+  organizerResolveConflict: "organizer_resolve_conflict",
 } as const;
 
 /** 事件名唯一真源；Rust 侧常量见 commands 模块的 `*_EVENT`。 */

@@ -43,6 +43,7 @@ pub fn run() {
         .manage(commands::online::OnlineClient::default())
         .manage(commands::web_login::WebLoginState::default())
         .manage(core::journal::ArtworkLocks::default())
+        .manage(commands::organizer::OrganizerState::default())
         .setup(|app| {
             // 便携数据目录：先把目录铺好，并把旧的 settings.json 复制过来一份，
             // 避免换到 exe 旁以后图片目录/代理/token 全部丢失（库不迁移）。
@@ -180,6 +181,13 @@ pub fn run() {
             commands::online::online_user_avatar,
             commands::online::online_user_detail,
             commands::online::online_user_illusts,
+            commands::organizer::organizer_cancel,
+            commands::organizer::organizer_dry_run,
+            commands::organizer::organizer_execute,
+            commands::organizer::organizer_export_plan,
+            commands::organizer::organizer_list_conflicts,
+            commands::organizer::organizer_resolve_conflict,
+            commands::organizer::organizer_undo_job,
             commands::queue::queue_action,
             commands::queue::queue_check_integrity,
             commands::queue::queue_confirm_batch,

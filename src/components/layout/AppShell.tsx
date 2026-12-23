@@ -6,6 +6,7 @@ import { BookmarkSubs } from "../../views/BookmarkSubs";
 import { Favorites } from "../../views/Favorites";
 import { Gallery } from "../../views/Gallery";
 import { Local } from "../../views/Local";
+import { Organizer } from "../../views/Organizer";
 import { Tags } from "../../views/Tags";
 import { ViewStack } from "./ViewStack";
 import { Sidebar } from "../sidebar/Sidebar";
@@ -17,6 +18,7 @@ const VIEWS: Record<ViewKey, ComponentType> = {
   favorites: Favorites,
   bookmarkSubs: BookmarkSubs,
   local: Local,
+  organizer: Organizer,
 };
 
 const VIEW_ORDER = Object.keys(VIEWS) as ViewKey[];

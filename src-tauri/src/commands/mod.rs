@@ -12,6 +12,7 @@ mod missing;
 pub mod mute;
 mod download_meter;
 pub mod online;
+pub mod organizer;
 pub mod queue;
 pub mod scan;
 pub mod scanner;

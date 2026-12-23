@@ -833,3 +833,139 @@ export interface BookmarkSyncCheckResponse {
   integrity_reports: ArtworkIntegrityReport[];
   has_circuit_breaker: boolean;
 }
+
+export type PageBasePreference = "unknown" | "zero_based" | "one_based";
+
+export interface SourceDirConfig {
+  path: string;
+  page_base: PageBasePreference;
+}
+
+export interface OrganizeRequest {
+  sources: SourceDirConfig[];
+  output_dir: string;
+  unrecognized_dir: string | null;
+  copy_only: boolean;
+  move_unrecognized: boolean;
+  apply_auto_zip: boolean;
+  update_index: boolean;
+}
+
+export interface OrganizeSummary {
+  total_files_scanned: number;
+  total_works: number;
+  single_works: number;
+  multi_folder_works: number;
+  multi_zip_works: number;
+  standalone_zip_works: number;
+  planned_transfers: number;
+  exact_duplicates: number;
+  same_page_conflicts: number;
+  ambiguous_works: number;
+  mixed_archive_conflicts: number;
+  anomaly_zips: number;
+  unrecognized_files: number;
+  skipped_internal_dirs: number;
+  estimated_output_bytes: number;
+  copy_only: boolean;
+  move_unrecognized: boolean;
+}
+
+export interface PlannedFile {
+  src: string;
+  dst: string;
+  pixiv_id: number;
+  page: number;
+  raw_page: number;
+  size: number;
+  mtime: number | null;
+  sha256: string | null;
+}
+
+export interface PlannedWork {
+  pixiv_id: number;
+  title: string;
+  author: string;
+  mode: string;
+  page_count: number;
+  target_path: string;
+  pages: PlannedFile[];
+  page_base_note: string;
+}
+
+export interface PlannedDuplicate {
+  pixiv_id: number;
+  page: number;
+  sha256: string;
+  kept_path: string;
+  duplicate_path: string;
+  size: number;
+  mtime: number | null;
+  action: string;
+}
+
+export interface PlanConflict {
+  conflict_type: string;
+  pixiv_id: number | null;
+  page: number | null;
+  paths: string[];
+  detail: string;
+}
+
+export interface PlannedUnrecognized {
+  source_name: string;
+  relative_path: string;
+  src: string;
+  dst: string | null;
+  size: number;
+  mtime: number | null;
+}
+
+export interface OrganizePlanPreview {
+  plan_id: string;
+  summary: OrganizeSummary;
+  warnings: string[];
+  sample_works: PlannedWork[];
+  sample_duplicates: PlannedDuplicate[];
+  sample_conflicts: PlanConflict[];
+  sample_unrecognized: PlannedUnrecognized[];
+  works_truncated: boolean;
+  conflicts_truncated: boolean;
+  duplicates_truncated: boolean;
+  unrecognized_truncated: boolean;
+}
+
+export interface OrganizeExecutionReport {
+  job_id: string;
+  cancelled: boolean;
+  copy_only: boolean;
+  works_succeeded: number;
+  works_failed: number;
+  files_transferred: number;
+  zips_packed: number;
+  duplicates_trashed: number;
+  duplicates_skipped: number;
+  unrecognized_moved: number;
+  conflicts_recorded: number;
+  source_changed_skipped: number;
+  errors: string[];
+}
+
+export interface UndoReport {
+  restored: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface FileConflictRecord {
+  id: number;
+  job_id: string | null;
+  pixiv_id: number | null;
+  conflict_type: string;
+  page: number | null;
+  paths: string[];
+  detail: string | null;
+  resolution: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
