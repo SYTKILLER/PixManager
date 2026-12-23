@@ -13,6 +13,7 @@ import { matchesOnlineContentFilters, ONLINE_CONTENT_FILTER_DEFAULTS } from "../
 import { downloadOnlineIllust } from "../../lib/onlineDownload";
 import { useUi } from "../../stores/ui";
 import type { AppError, OnlineIllust, OnlinePage } from "../../types/ipc";
+import type { MenuItem } from "../common/ContextMenu";
 import { EmptyState } from "../common/EmptyState";
 import { useScrollToTop } from "../layout/ViewStack";
 import { Button } from "../ui";
@@ -41,6 +42,14 @@ interface OnlineFeedProps {
   blockedView?: ReactNode;
   /** 侧栏重复点击当前项的计数：变化时重取首屏（保留筛选/搜索词） */
   refreshSignal?: number;
+  /** 可选多选与双向范围下载支持（用于「我的收藏」） */
+  selectionMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelect?: (item: OnlineIllust, shiftKey: boolean) => void;
+  onRangeDownloadNewer?: (item: OnlineIllust) => void;
+  onRangeDownloadOlder?: (item: OnlineIllust) => void;
+  extraMenuItemsFor?: (item: OnlineIllust) => MenuItem[];
+  onFeedSnapshot?: (snap: { rawItems: OnlineIllust[]; visibleItems: OnlineIllust[]; nextCursor: string | null; hasMore: boolean }) => void;
 }
 
 function normalizeError(reason: unknown): AppError {
@@ -73,6 +82,13 @@ export function OnlineFeed({
   active: viewActive = true,
   blockedView,
   refreshSignal,
+  selectionMode,
+  selectedIds,
+  onToggleSelect,
+  onRangeDownloadNewer,
+  onRangeDownloadOlder,
+  extraMenuItemsFor,
+  onFeedSnapshot,
 }: OnlineFeedProps) {
   const { contentFilters, savingContentFilters, applyContentFilters } = useOnlineContentFilters();
   const hasContentFilters = contentFilters.r18 !== "all" || contentFilters.ai !== "all";
@@ -259,8 +275,14 @@ export function OnlineFeed({
   useLayoutEffect(() => {
     if (currentFeed && session === useUi.getState().onlineSession) {
       setOnlineList(feedKey, visible);
+      onFeedSnapshot?.({
+        rawItems: feed.items,
+        visibleItems: visible,
+        nextCursor: feed.next ?? null,
+        hasMore: feed.hasMore,
+      });
     }
-  }, [currentFeed, feedKey, session, setOnlineList, visible]);
+  }, [currentFeed, feed.hasMore, feed.items, feed.next, feedKey, onFeedSnapshot, session, setOnlineList, visible]);
 
   // 打开查看器前记下来源分区，多份列表同时存在时才知道该用哪份
   const setOnlineSourceKey = useUi((state) => state.setOnlineSourceKey);
@@ -332,6 +354,12 @@ export function OnlineFeed({
             onRemoveHistory={onRemoveHistory}
             onBookmark={toggleBookmark}
             ranks={ranks}
+            selectionMode={selectionMode}
+            selectedIds={selectedIds}
+            onToggleSelect={onToggleSelect}
+            onRangeDownloadNewer={onRangeDownloadNewer}
+            onRangeDownloadOlder={onRangeDownloadOlder}
+            extraMenuItemsFor={extraMenuItemsFor}
           />
         </TileRetryScope>
       )}

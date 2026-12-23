@@ -117,6 +117,8 @@ export const CMD = {
   archivePreviewReorg: "archive_preview_reorg",
   archivePackArtwork: "archive_pack_artwork",
   archiveUnpackArtwork: "archive_unpack_artwork",
+  // 聊天记录 / 文本批量链接导入
+  importParseLinks: "import_parse_links",
 } as const;
 
 /** 事件名唯一真源；Rust 侧常量见 commands 模块的 `*_EVENT`。 */

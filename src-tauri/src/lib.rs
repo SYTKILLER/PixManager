@@ -188,6 +188,7 @@ pub fn run() {
             commands::sub_downloads::retry_subscription_download,
             commands::history::online_history,
             commands::history::change_online_history,
+            commands::import_links::import_parse_links,
             commands::webm::check_ffmpeg,
             commands::settings::get_settings,
             commands::settings::save_settings,

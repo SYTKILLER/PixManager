@@ -1,5 +1,7 @@
-import { Check, CircleAlert, CircleX, Clock, Download, FolderOpen, Loader2, Pause, Play, RotateCw, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Check, CircleAlert, CircleX, Clock, Download, FileUp, FolderOpen, Loader2, Pause, Play, RotateCw, Trash2, X } from "lucide-react";
 
+import { ImportLinksModal } from "../../components/batch/ImportLinksModal";
 import { CoverImage } from "../../components/common/CoverImage";
 import { EmptyState } from "../../components/common/EmptyState";
 import { Button, IconButton } from "../../components/ui";
@@ -7,6 +9,7 @@ import { CMD, call, isAppError } from "../../lib/ipc";
 import { downloadOnlineIllust, pauseAll, startAll, stopDownload, useLiveDownload } from "../../lib/onlineDownload";
 import { useOnlineImage } from "../../lib/onlineImage";
 import { isOnlineDownloadActive, useUi, type OnlineDownloadTask } from "../../stores/ui";
+import type { QueueListResponse } from "../../types/ipc";
 
 const STATUS = {
   paused: { label: "已暂停", Icon: Pause, color: "text-text-2" },
@@ -113,24 +116,107 @@ function DownloadRow({ task }: { task: OnlineDownloadTask }) {
 export function Downloads() {
   const tasks = useUi((state) => state.onlineDownloads);
   const clearHistory = useUi((state) => state.clearOnlineDownloadHistory);
+  const pushToast = useUi((state) => state.pushToast);
+  const [importOpen, setImportOpen] = useState(false);
+  const [persisted, setPersisted] = useState<QueueListResponse | null>(null);
 
-  if (tasks.length === 0) {
-    return <EmptyState title="还没有下载任务" hint="从作品卡片或查看器下载作品，成功后可在本地画廊查看。" icon={Download} />;
-  }
+  const loadPersisted = useCallback(() => {
+    void call<QueueListResponse>(CMD.queueList, { limit: 200 })
+      .then(setPersisted)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    loadPersisted();
+  }, [loadPersisted]);
+
+  const runQueueAction = async (action: string, pixivIds?: number[]) => {
+    try {
+      await call(CMD.queueAction, { action, pixivIds: pixivIds ?? null });
+      loadPersisted();
+    } catch (reason) {
+      pushToast({
+        tone: "error",
+        title: "队列操作失败",
+        detail: isAppError(reason) ? reason.message : String(reason),
+      });
+    }
+  };
+
+  const hasPersisted = Boolean(persisted && persisted.summary.total > 0);
 
   return (
-    <div className="page-content">
-      <div className="mb-3 flex justify-end gap-2">
-        <Button onClick={pauseAll} disabled={!tasks.some((t) => !t.control && (t.status === "waiting" || t.status === "running"))}>全部暂停</Button>
-        <Button onClick={startAll} disabled={!tasks.some((t) => !t.control && t.status === "paused")}>全部开始</Button>
-        <Button onClick={clearHistory} disabled={tasks.every((task) => task.status === "paused" || isOnlineDownloadActive(task.status))}>
-          清空记录
+    <div className="page-content flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Button variant="primary" icon={<FileUp size={15} />} onClick={() => setImportOpen(true)}>
+          导入链接 / 聊天记录
         </Button>
+        <div className="flex gap-2">
+          <Button onClick={pauseAll} disabled={!tasks.some((t) => !t.control && (t.status === "waiting" || t.status === "running"))}>全部暂停</Button>
+          <Button onClick={startAll} disabled={!tasks.some((t) => !t.control && t.status === "paused")}>全部开始</Button>
+          <Button onClick={clearHistory} disabled={tasks.every((task) => task.status === "paused" || isOnlineDownloadActive(task.status))}>
+            清空记录
+          </Button>
+        </div>
       </div>
-      <table className="library-table download-table">
-        <thead><tr><th scope="col">作品</th><th scope="col">状态</th><th scope="col"><span className="sr-only">操作</span></th></tr></thead>
-        <tbody>{tasks.map((task) => <DownloadRow key={task.illust_id} task={task} />)}</tbody>
-      </table>
+
+      {hasPersisted && persisted && (
+        <section className="rounded-card border border-line bg-surface p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-label text-text">
+              持久化批次队列（等待 {persisted.summary.pending} · 运行 {persisted.summary.running} · 暂停 {persisted.summary.paused} · 失败/退避 {persisted.summary.failed + persisted.summary.retry_wait}）
+            </div>
+            <div className="flex gap-2">
+              <Button onClick={() => void runQueueAction("pause")}>暂停全部</Button>
+              <Button onClick={() => void runQueueAction("resume")}>继续全部</Button>
+              <Button onClick={() => void runQueueAction("retry")}>重试失败</Button>
+              <Button onClick={() => void runQueueAction("clear_finished")}>清理已结束</Button>
+              <Button onClick={loadPersisted}>刷新</Button>
+            </div>
+          </div>
+          <div className="max-h-64 overflow-y-auto">
+            <table className="library-table w-full">
+              <thead>
+                <tr>
+                  <th scope="col">作品 ID</th>
+                  <th scope="col">来源</th>
+                  <th scope="col">状态</th>
+                  <th scope="col">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {persisted.items.map((row) => (
+                  <tr key={row.id}>
+                    <td className="tabular-nums text-label">{row.title || `Pixiv ${row.pixiv_id}`}</td>
+                    <td className="text-micro text-text-3">{row.source}</td>
+                    <td className="text-micro text-text-2">{row.state}</td>
+                    <td className="max-w-[260px] truncate text-micro text-text-3" title={row.last_error ?? undefined}>
+                      {row.last_error || (row.missing_pages?.length ? `待补 ${row.missing_pages.length} 页` : "—")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {tasks.length === 0 ? (
+        !hasPersisted ? (
+          <EmptyState title="还没有下载任务" hint="从作品卡片、查看器下载作品，或点击左上角批量导入 Pixiv 链接。" icon={Download} />
+        ) : null
+      ) : (
+        <table className="library-table download-table">
+          <thead><tr><th scope="col">作品</th><th scope="col">状态</th><th scope="col"><span className="sr-only">操作</span></th></tr></thead>
+          <tbody>{tasks.map((task) => <DownloadRow key={task.illust_id} task={task} />)}</tbody>
+        </table>
+      )}
+
+      <ImportLinksModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onEnqueued={loadPersisted}
+      />
     </div>
   );
 }

@@ -4,6 +4,7 @@ pub mod browse;
 pub mod download;
 pub mod favorites;
 pub mod history;
+pub mod import_links;
 pub mod log;
 pub mod migration;
 mod missing;

@@ -1,4 +1,4 @@
-import { Bookmark, Download } from "lucide-react";
+import { Bookmark, Check, Download } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { downloadOnlineIllust } from "../../lib/onlineDownload";
@@ -24,11 +24,31 @@ interface OnlineCardProps {
   onBookmark: (item: OnlineIllust) => void;
   bookmarked: boolean;
   onRemoveHistory?: (item: OnlineIllust) => void;
+  selectionMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (item: OnlineIllust, shiftKey: boolean) => void;
+  onRangeDownloadNewer?: (item: OnlineIllust) => void;
+  onRangeDownloadOlder?: (item: OnlineIllust) => void;
+  extraMenuItems?: MenuItem[];
 }
 
 const observePreview = createPreviewLoader((illustId) => call<OnlineDetail>(CMD.onlineIllustDetail, { illustId }));
 
-function OnlineCardView({ item, layout, rank, onOpen, onBookmark, bookmarked, onRemoveHistory }: OnlineCardProps) {
+function OnlineCardView({
+  item,
+  layout,
+  rank,
+  onOpen,
+  onBookmark,
+  bookmarked,
+  onRemoveHistory,
+  selectionMode,
+  selected,
+  onToggleSelect,
+  onRangeDownloadNewer,
+  onRangeDownloadOlder,
+  extraMenuItems,
+}: OnlineCardProps) {
   const { previewQuality } = useOnlineAuth();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [tagPicker, setTagPicker] = useState(false);
@@ -64,6 +84,9 @@ function OnlineCardView({ item, layout, rank, onOpen, onBookmark, bookmarked, on
       onSelect: () => onBookmark(item),
     },
     { label: "下载到本地库", onSelect: () => downloadOnlineIllust(item) },
+    ...(onRangeDownloadNewer ? [{ label: "下载此作品及之后收藏的（更新 ↑）", onSelect: () => onRangeDownloadNewer(item) }] : []),
+    ...(onRangeDownloadOlder ? [{ label: "下载此作品及之前收藏的（更早 ↓）", onSelect: () => onRangeDownloadOlder(item) }] : []),
+    ...(extraMenuItems ?? []),
     {
       label: "屏蔽该作者",
       danger: true,
@@ -89,7 +112,29 @@ function OnlineCardView({ item, layout, rank, onOpen, onBookmark, bookmarked, on
   ];
 
   return (
-    <>
+    <div
+      className="relative"
+      onClickCapture={
+        selectionMode && onToggleSelect
+          ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onToggleSelect(item, event.shiftKey);
+            }
+          : undefined
+      }
+    >
+      {selectionMode && (
+        <div
+          className={`pointer-events-none absolute left-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded border shadow-sm ${
+            selected
+              ? "border-accent bg-accent text-white"
+              : "border-white/70 bg-black/45 text-transparent"
+          }`}
+        >
+          <Check size={14} />
+        </div>
+      )}
       <WallCard
         cardRef={cardRef}
         layout={layout}
@@ -166,7 +211,7 @@ function OnlineCardView({ item, layout, rank, onOpen, onBookmark, bookmarked, on
           {muteError && <p className="text-micro text-danger">{muteError}</p>}
         </div>
       </Dialog>
-    </>
+    </div>
   );
 }
 

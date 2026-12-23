@@ -778,3 +778,11 @@ export interface ArchiveOpReport {
   path: string;
   pages: number;
 }
+
+export interface ImportLinksPreview {
+  raw_matches: number;
+  duplicates_removed: number;
+  unique_count: number;
+  items: ArtworkIntegrityReport[];
+  library_root_missing: boolean;
+}

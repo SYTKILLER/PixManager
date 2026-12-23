@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { useUi } from "../../stores/ui";
 import type { OnlineIllust } from "../../types/ipc";
+import type { MenuItem } from "../common/ContextMenu";
 import { ArtworkWall } from "../wall/ArtworkWall";
 import { OnlineCard } from "./OnlineCard";
 
@@ -15,9 +16,27 @@ interface OnlineGridProps {
   onRemoveHistory?: (item: OnlineIllust) => void;
   onBookmark: (item: OnlineIllust) => void;
   ranks?: ReadonlyMap<number, number>;
+  selectionMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelect?: (item: OnlineIllust, shiftKey: boolean) => void;
+  onRangeDownloadNewer?: (item: OnlineIllust) => void;
+  onRangeDownloadOlder?: (item: OnlineIllust) => void;
+  extraMenuItemsFor?: (item: OnlineIllust) => MenuItem[];
 }
 
-export function OnlineGrid({ items, onOpen, onBookmark, onRemoveHistory, ranks }: OnlineGridProps) {
+export function OnlineGrid({
+  items,
+  onOpen,
+  onBookmark,
+  onRemoveHistory,
+  ranks,
+  selectionMode,
+  selectedIds,
+  onToggleSelect,
+  onRangeDownloadNewer,
+  onRangeDownloadOlder,
+  extraMenuItemsFor,
+}: OnlineGridProps) {
   const layout = useUi((state) => state.onlineLayout ?? state.layout);
 
   // 回调走 ref：卡片 memo 后 props 保持稳定，追加分页不会重渲染已有卡片，
@@ -45,6 +64,12 @@ export function OnlineGrid({ items, onOpen, onBookmark, onRemoveHistory, ranks }
           onOpen={openCard}
           onRemoveHistory={onRemoveHistory}
           onBookmark={bookmarkCard}
+          selectionMode={selectionMode}
+          selected={selectedIds?.has(item.illust_id)}
+          onToggleSelect={onToggleSelect}
+          onRangeDownloadNewer={onRangeDownloadNewer}
+          onRangeDownloadOlder={onRangeDownloadOlder}
+          extraMenuItems={extraMenuItemsFor?.(item)}
         />
       )}
     />
