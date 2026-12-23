@@ -111,6 +111,12 @@ export const CMD = {
   queueConfirmBatch: "queue_confirm_batch",
   queueAction: "queue_action",
   queueCheckIntegrity: "queue_check_integrity",
+  // ZIP 归档与存储命名规则
+  archiveGetRules: "archive_get_rules",
+  archiveSaveRules: "archive_save_rules",
+  archivePreviewReorg: "archive_preview_reorg",
+  archivePackArtwork: "archive_pack_artwork",
+  archiveUnpackArtwork: "archive_unpack_artwork",
 } as const;
 
 /** 事件名唯一真源；Rust 侧常量见 commands 模块的 `*_EVENT`。 */

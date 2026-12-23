@@ -784,6 +784,31 @@ pub(super) async fn fetch_and_import(
     )?;
     // 订阅下载的作品顺手把元数据写全（标题/作者/标签/AI），不用再等一次全局同步
     crate::commands::sync::apply_illust(conn, artwork_id, data)?;
+    // 同步记录权威远端总页数（与本地实存页数分离，解决 P1-02）
+    let _ = conn.execute(
+        "UPDATE artworks
+            SET remote_page_count = ?2,
+                page_count_source = 'remote',
+                metadata_checked_at = datetime('now')
+          WHERE id = ?1",
+        params![artwork_id, data.page_count.max(1)],
+    );
+    // 若开启自动打包且达到阈值（>= N），自动无损封装为 ZIP；失败时保留完整散图
+    if !data.is_ugoira && files.len() >= 2 {
+        let rules = crate::commands::archive::load_rules().unwrap_or_default();
+        if rules.should_auto_zip(files.len()) {
+            let thumb_dir = data_dir.join("thumbnails");
+            let _ = std::fs::create_dir_all(&thumb_dir);
+            let thumb_target = thumb_dir.join(thumbnails::thumbnail_name(data.pixiv_id));
+            if let Some(cover) = files.iter().find(|f| f.page == 0).or_else(|| files.first()) {
+                let _ = thumbnails::replace_thumbnail(&cover.path, &thumb_target);
+            }
+            let locks = crate::core::journal::ArtworkLocks::default();
+            if let Err(err) = crate::core::archive::pack_artwork_to_zip(conn, &locks, source_root, &rules, artwork_id) {
+                eprintln!("自动打包作品 {} 失败（已保留完整散图）：{}", data.pixiv_id, err.message);
+            }
+        }
+    }
     *completed = Some(files.len());
     Ok(files.len())
 }

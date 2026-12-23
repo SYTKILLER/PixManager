@@ -27,7 +27,8 @@ const CARD_COLUMNS: &str = "
   EXISTS(SELECT 1 FROM artwork_tags at JOIN tags t ON t.id = at.tag_id
          WHERE at.artwork_id = a.id AND t.name IN ('R-18','R-18G')) AS is_r18,
   EXISTS(SELECT 1 FROM images i WHERE i.artwork_id = a.id AND i.path LIKE '%.gif') AS is_gif,
-  EXISTS(SELECT 1 FROM images i WHERE i.artwork_id = a.id AND i.path LIKE '%.webm') AS is_webm
+  EXISTS(SELECT 1 FROM images i WHERE i.artwork_id = a.id AND i.path LIKE '%.webm') AS is_webm,
+  COALESCE(a.storage_mode, 'files') AS storage_mode
 ";
 
 fn open_library() -> AppResult<db::LibraryConnection> {
@@ -60,6 +61,7 @@ fn map_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtworkCard> {
         is_r18: row.get::<_, i64>(17)? != 0,
         is_gif: row.get::<_, i64>(18)? != 0,
         is_webm: row.get::<_, i64>(19)? != 0,
+        storage_mode: row.get(20)?,
     })
 }
 
@@ -222,7 +224,7 @@ pub fn get_artwork_with(conn: &Connection, artwork_id: i64) -> AppResult<Artwork
             "SELECT a.id, a.pixiv_id, a.title, a.description, a.author_id, a.author_name,
                     COALESCE(a.page_count, 1), a.width, a.height, a.create_date,
                     COALESCE(a.pixiv_status, 'active'), a.first_seen, a.last_synced, a.sync_error,
-                    a.local_path, COALESCE(a.ai_type, 1)
+                    a.local_path, COALESCE(a.ai_type, 1), COALESCE(a.storage_mode, 'files')
              FROM artworks a WHERE a.id = ?1",
         )?;
         let mut rows = stmt.query([artwork_id])?;
@@ -252,8 +254,16 @@ pub fn get_artwork_with(conn: &Connection, artwork_id: i64) -> AppResult<Artwork
             is_r18: false,
             is_gif: false,
             is_webm: false,
+            storage_mode: row.get(16)?,
+            cover_path: None,
         }
     };
+    if detail.storage_mode == "zip" {
+        if let Ok(dir) = paths::thumbnails_dir() {
+            detail.cover_path = crate::commands::thumbnails::existing_cover(&dir, detail.pixiv_id)
+                .map(|p| p.to_string_lossy().into_owned());
+        }
+    }
 
     {
         let mut stmt = conn.prepare(

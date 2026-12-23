@@ -40,6 +40,7 @@ pub struct ArtworkCard {
     pub is_r18: bool,
     pub is_gif: bool,
     pub is_webm: bool,
+    pub storage_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,6 +89,8 @@ pub struct ArtworkDetail {
     pub is_r18: bool,
     pub is_gif: bool,
     pub is_webm: bool,
+    pub storage_mode: String,
+    pub cover_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

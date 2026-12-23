@@ -37,6 +37,7 @@ export interface ArtworkCard {
   is_r18: boolean;
   is_gif: boolean;
   is_webm: boolean;
+  storage_mode?: string;
 }
 
 export interface ImageItem {
@@ -81,6 +82,8 @@ export interface ArtworkDetail {
   is_r18: boolean;
   is_gif: boolean;
   is_webm: boolean;
+  storage_mode?: string;
+  cover_path?: string | null;
 }
 
 export interface DeletedResult {
@@ -746,4 +749,32 @@ export interface ArtworkIntegrityReport {
   storage_mode: string | null;
   remote_page_count: number | null;
   local_valid_pages: number;
+}
+
+export interface StorageRuleConfig {
+  use_author_dir: boolean;
+  author_dir_template: string;
+  single_template: string;
+  multi_folder_template: string;
+  multi_page_template: string;
+  archive_template: string;
+  auto_zip_enabled: boolean;
+  auto_zip_threshold: number;
+  recovery_dir_name: string;
+  duplicates_dir_name: string;
+}
+
+export interface ReorgImpactPreview {
+  eligible_to_pack: number;
+  eligible_to_unpack: number;
+  total_zip_artworks: number;
+  total_multi_file_artworks: number;
+}
+
+export interface ArchiveOpReport {
+  artwork_id: number;
+  pixiv_id: number;
+  storage_mode: string;
+  path: string;
+  pages: number;
 }

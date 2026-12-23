@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, Copy, FolderOpen, Link, Star, Trash2 } from "lucide-react";
+import { Archive, ChevronDown, ChevronUp, Copy, FolderOpen, Link, PackageOpen, Star, Trash2 } from "lucide-react";
 
-import { CMD, call } from "../../lib/ipc";
+import { CMD, call, isAppError } from "../../lib/ipc";
 import { useUi } from "../../stores/ui";
 import type { ArtworkDetail, FavoriteRef } from "../../types/ipc";
 import { Button, IconButton } from "../ui";
@@ -16,6 +16,8 @@ interface ViewerInfoProps {
   onOpenFavorite: (favorite: FavoriteRef) => void;
   /** 点击作者名跳到作者页 */
   onOpenAuthor: (authorId: number, name: string) => void;
+  /** 打包/解包完成后通知查看器刷新详情 */
+  onArchiveChanged?: () => void;
 }
 
 function formatDate(raw: string | null): string {
@@ -79,17 +81,47 @@ export function ViewerInfo({
   onOpenTag,
   onOpenFavorite,
   onOpenAuthor,
+  onArchiveChanged,
 }: ViewerInfoProps) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
 
   if (!detail) return <SkeletonInfo />;
 
   const title = detail.title ?? `Pixiv ${detail.pixiv_id}`;
   const authorName = detail.author_name ?? "未知作者";
   const isFaved = detail.favorites.length > 0;
-  const sourcePath = detail.images[0]?.path ?? detail.local_path ?? null;
+  const isZip = detail.storage_mode === "zip";
+  const canPack = !isZip && detail.images.length >= 2;
+  const sourcePath = isZip
+    ? (detail.local_path ?? null)
+    : (detail.images[0]?.path ?? detail.local_path ?? null);
   const pixivUrl =
     detail.pixiv_id > 0 ? `https://www.pixiv.net/artworks/${detail.pixiv_id}` : "";
+
+  const toggleArchive = async () => {
+    if (archiveBusy) return;
+    setArchiveBusy(true);
+    try {
+      await call(isZip ? CMD.archiveUnpackArtwork : CMD.archivePackArtwork, {
+        artworkId: detail.id,
+      });
+      useUi.getState().pushToast({
+        title: isZip ? "已解压为文件夹" : "已打包为 ZIP",
+        detail: isZip ? "原压缩包已移至恢复区，可直接逐页浏览" : "原散图已移至恢复区",
+        tone: "info",
+      });
+      onArchiveChanged?.();
+    } catch (reason) {
+      useUi.getState().pushToast({
+        title: isZip ? "解压失败" : "打包失败",
+        detail: isAppError(reason) ? reason.message : String(reason),
+        tone: "error",
+      });
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
 
   const copyText = (text: string, label: string) => {
     if (!text) return;
@@ -206,7 +238,23 @@ export function ViewerInfo({
               label="状态"
               value={detail.pixiv_status === "deleted" ? "已删除" : "正常"}
             />
+            <MetaRow
+              label="存储"
+              value={isZip ? "ZIP 已归档（仅预览封面）" : detail.images.length > 1 ? "多图文件夹" : "单图文件"}
+            />
           </div>
+          {(isZip || canPack) && (
+            <div className="mt-2">
+              <Button
+                icon={isZip ? <PackageOpen size={14} /> : <Archive size={14} />}
+                variant={isZip ? "primary" : "outline"}
+                disabled={archiveBusy}
+                onClick={() => void toggleArchive()}
+              >
+                {archiveBusy ? "处理中…" : isZip ? "解压为文件夹" : "打包为 ZIP"}
+              </Button>
+            </div>
+          )}
           <button
             type="button"
             className="mt-2 flex items-center gap-1 text-micro"

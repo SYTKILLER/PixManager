@@ -101,6 +101,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::archive::archive_get_rules,
+            commands::archive::archive_pack_artwork,
+            commands::archive::archive_preview_reorg,
+            commands::archive::archive_save_rules,
+            commands::archive::archive_unpack_artwork,
             commands::artworks::batch_delete_artworks,
             commands::artworks::delete_artwork,
             commands::artworks::get_artwork,

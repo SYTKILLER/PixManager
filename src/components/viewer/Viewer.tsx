@@ -91,7 +91,10 @@ export function Viewer({
     setIndex((current) => Math.min(artworkIds.length - 1, current + 1));
   }, [artworkIds.length]);
 
-  const imagePath = detail?.images[page]?.path ?? null;
+  const isZip = detail?.storage_mode === "zip";
+  const imagePath = isZip
+    ? (detail?.cover_path ?? null)
+    : (detail?.images[page]?.path ?? null);
   const src = imagePath ? convertFileSrc(imagePath) : null;
 
   return (
@@ -100,8 +103,8 @@ export function Viewer({
       artworkKey={currentId}
       index={index}
       count={artworkIds.length}
-      page={page}
-      pageCount={detail?.images.length || 1}
+      page={isZip ? 0 : page}
+      pageCount={isZip ? 1 : (detail?.images.length || 1)}
       image={{
         webm: imagePath?.toLowerCase().endsWith(".webm"),
         src: src === failedSrc ? null : src,
@@ -115,6 +118,9 @@ export function Viewer({
         },
       }}
       thumbnail={(index) => {
+        if (isZip) {
+          return <CoverImage src={detail?.cover_path ? convertFileSrc(detail.cover_path) : null} isR18={detail?.is_r18} />;
+        }
         const path = detail?.images[index]?.path;
         return <CoverImage src={path ? convertFileSrc(path) : null} isR18={detail?.is_r18} />;
       }}
@@ -152,6 +158,12 @@ export function Viewer({
             onClose();
             openAuthor(authorId, name);
           }}
+          onArchiveChanged={() => {
+            setPage(0);
+            setFailedSrc(null);
+            setReloadKey((key) => key + 1);
+            onChanged();
+          }}
         />
       )}
     >
@@ -182,10 +194,10 @@ export function Viewer({
             },
             {
               label: "在文件夹中定位",
-              disabled: !(detail?.images[0]?.path ?? detail?.local_path),
+              disabled: !(isZip ? detail?.local_path : (detail?.images[0]?.path ?? detail?.local_path)),
               separatorBefore: true,
               onSelect: () => {
-                const path = detail?.images[0]?.path ?? detail?.local_path;
+                const path = isZip ? detail?.local_path : (detail?.images[0]?.path ?? detail?.local_path);
                 if (!path) return;
                 call(CMD.openInFolder, { path }).catch(() => undefined);
               },

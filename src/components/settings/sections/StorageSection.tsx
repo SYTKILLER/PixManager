@@ -1,5 +1,6 @@
 import type { CacheKind, DataSizes, OnlineCacheStats } from "../../../types/ipc";
 import { Button, Field, NumberField, SectionCard } from "../../ui";
+import { StorageRuleCard } from "./StorageRuleCard";
 
 function formatSize(bytes: number | undefined): string {
   if (!bytes) return "0 B";
@@ -49,6 +50,7 @@ export function StorageSection({
 }: StorageSectionProps) {
   return (
     <div className="flex flex-col gap-5">
+      <StorageRuleCard />
       <SectionCard title="存储占用">
         <Field label="数据库">
           <span className="text-label text-text-2">{formatSize(sizes?.db)}</span>

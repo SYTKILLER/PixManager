@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod artworks;
 pub mod browse;
 pub mod download;
