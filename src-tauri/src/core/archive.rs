@@ -102,8 +102,52 @@ fn is_ugoira_frame_name(name: &str) -> bool {
     stem.len() == 6 && stem.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn is_ignorable_zip_meta(name: &str) -> bool {
+    let normalized = name.replace('\\', "/");
+    if normalized.starts_with("__MACOSX/") || normalized.contains("/__MACOSX/") {
+        return true;
+    }
+    let lower = Path::new(&normalized)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(lower.as_str(), "thumbs.db" | "desktop.ini" | ".ds_store")
+}
+
+/// 当 ZIP 文件名已明确包含作品 ID 时，从条目文件名提取页码提示：
+/// 兼容 `125735282_p0.jpg`、`125735282p1.png`、`标题_1257352821.png`（ID 后紧跟页码无分隔符）、
+/// `标题_12780535901.jpg`（补零页码）以及纯数字 `01.jpg`。
+fn extract_zip_entry_page_hint(entry_name: &str, zip_pixiv_id: i64) -> Option<i64> {
+    let entry_path = Path::new(entry_name);
+    if let Some(parsed) = naming::parse_path(entry_path) {
+        if parsed.has_explicit_page && parsed.pixiv_id == zip_pixiv_id {
+            return Some(parsed.page);
+        }
+    }
+    let stem = entry_path.file_stem()?.to_str()?;
+    let id_str = zip_pixiv_id.to_string();
+    if let Some(pos) = stem.rfind(&id_str) {
+        let after = &stem[pos + id_str.len()..];
+        let trimmed = after.trim_start_matches(['_', '-', 'p', 'P', ' ']);
+        if !trimmed.is_empty() && trimmed.len() <= 4 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(page) = trimmed.parse::<i64>() {
+                return Some(page);
+            }
+        }
+    }
+    if !stem.is_empty() && stem.len() <= 4 && stem.bytes().all(|b| b.is_ascii_digit()) {
+        return stem.parse::<i64>().ok();
+    }
+    None
+}
+
 /// 分类并安全校验一个 `.zip` 文件（`known_is_ugoira` 来自 Pixiv 元数据，优先级最高）。
 pub fn inspect_zip(path: &Path, known_is_ugoira: bool) -> ArchiveInspection {
+    // 若 ZIP 文件名本身明确包含 Pixiv 作品 ID，则该包属于单作品归档，
+    // 不能把包内「ID+页码直接拼接（如 1257352821.png）」误判为多个不同作品 ID。
+    let zip_pixiv_id = naming::parse_path(path).map(|p| p.pixiv_id);
+
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
@@ -232,20 +276,27 @@ pub fn inspect_zip(path: &Path, known_is_ugoira: bool) -> ArchiveInspection {
         }
 
         if !is_image_entry(&name) {
-            non_image_found = true;
-            all_ugoira_frames = false;
+            if !is_ignorable_zip_meta(&name) {
+                non_image_found = true;
+                all_ugoira_frames = false;
+            }
             continue;
         }
         if !is_ugoira_frame_name(&name) {
             all_ugoira_frames = false;
         }
-        let parsed = naming::parse_path(Path::new(&name));
-        if let Some(p) = &parsed {
-            found_ids.insert(p.pixiv_id);
-        }
+        let page_hint = if let Some(zip_id) = zip_pixiv_id {
+            extract_zip_entry_page_hint(&name, zip_id)
+        } else {
+            let parsed = naming::parse_path(Path::new(&name));
+            if let Some(p) = &parsed {
+                found_ids.insert(p.pixiv_id);
+            }
+            parsed.map(|p| p.page)
+        };
         entries.push(ArchiveEntryInfo {
             entry_name: name,
-            page_hint: parsed.map(|p| p.page),
+            page_hint,
             size: entry.size(),
         });
     }
@@ -266,7 +317,7 @@ pub fn inspect_zip(path: &Path, known_is_ugoira: bool) -> ArchiveInspection {
             reason: Some("识别为动图（Ugoira）帧包，禁止当作普通多图拆解".to_string()),
         };
     }
-    if found_ids.len() > 1 {
+    if zip_pixiv_id.is_none() && found_ids.len() > 1 {
         return ArchiveInspection {
             kind: ArchiveKind::MixedZip,
             entries,
@@ -934,6 +985,37 @@ mod tests {
         let bad = dir.join("bad.zip");
         std::fs::write(&bad, b"not-a-zip").unwrap();
         assert_eq!(inspect_zip(&bad, false).kind, ArchiveKind::CorruptedZip);
+
+        // 真实历史 ZIP：ID 在包名里，包内图片是 ID 后直接拼接页码（无 _p 分隔符），绝不能误判为 MixedZip
+        let concat_short = dir.join("12SP(B) 花火_125735282.zip");
+        write_zip(
+            &concat_short,
+            &[
+                ("12SP(B) 花火_1257352821.png", b"p1"),
+                ("12SP(B) 花火_1257352822.png", b"p2"),
+                ("12SP(B) 花火_1257352823.png", b"p3"),
+            ],
+        );
+        let res_short = inspect_zip(&concat_short, false);
+        assert_eq!(res_short.kind, ArchiveKind::ArtworkZip);
+        assert_eq!(res_short.entries.len(), 3);
+        assert_eq!(res_short.entries[0].page_hint, Some(1));
+        assert_eq!(res_short.entries[2].page_hint, Some(3));
+
+        let concat_padded = dir.join("-火焰の悲（？）剧- Ep2._127805359.zip");
+        write_zip(
+            &concat_padded,
+            &[
+                ("-火焰の悲（？）剧- Ep2._12780535901.jpg", b"p1"),
+                ("-火焰の悲（？）剧- Ep2._12780535904.jpg", b"p4"),
+                ("Thumbs.db", b"ignore-me"),
+            ],
+        );
+        let res_padded = inspect_zip(&concat_padded, false);
+        assert_eq!(res_padded.kind, ArchiveKind::ArtworkZip);
+        assert_eq!(res_padded.entries.len(), 2);
+        assert_eq!(res_padded.entries[0].page_hint, Some(1));
+        assert_eq!(res_padded.entries[1].page_hint, Some(4));
     }
 
     #[test]

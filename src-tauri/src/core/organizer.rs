@@ -507,6 +507,7 @@ struct ScannedFile {
     relative_path: String,
     parsed: naming::ParsedEntry,
     sha256: Option<String>,
+    zip_page_count: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -773,6 +774,7 @@ pub fn build_plan(
                             relative_path: rel_path,
                             parsed,
                             sha256: None,
+                            zip_page_count: Some(inspection.entries.len()),
                         });
                     continue;
                 }
@@ -810,6 +812,7 @@ pub fn build_plan(
                         relative_path: rel_path,
                         parsed,
                         sha256: None,
+                        zip_page_count: None,
                     });
             } else {
                 let dst = if req.move_unrecognized && !req.copy_only {
@@ -959,7 +962,7 @@ pub fn build_plan(
                     title,
                     author,
                     mode: "standalone_zip".to_string(),
-                    page_count: 1,
+                    page_count: zip_file.zip_page_count.unwrap_or(1).max(1),
                     target_path: dst_str.clone(),
                     pages: vec![PlannedFile {
                         src: zip_file.path.to_string_lossy().into_owned(),
