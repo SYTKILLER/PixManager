@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod artworks;
+pub mod bookmark_sync;
 pub mod browse;
 pub mod download;
 pub mod favorites;

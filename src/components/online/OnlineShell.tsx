@@ -6,6 +6,7 @@ import { OnlineAuthProvider } from "./OnlineAuth";
 import { OnlineSidebar } from "./OnlineSidebar";
 import { OnlineTopbar } from "./OnlineTopbar";
 import { OnlineViewer } from "./OnlineViewer";
+import { BookmarkSyncWatcher } from "./BookmarkSyncWatcher";
 import { ViewStack } from "../layout/ViewStack";
 
 const VIEW_ORDER = [...ONLINE_NAV.map((item) => item.key), "author" as const];
@@ -44,6 +45,7 @@ export function OnlineShell() {
         </div>
         {/* 查看器挂在两栏之外：整窗浮层，Esc / 点关闭回到列表 */}
         <OnlineViewer />
+        <BookmarkSyncWatcher />
       </div>
     </OnlineAuthProvider>
   );

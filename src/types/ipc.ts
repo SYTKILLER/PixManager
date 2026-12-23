@@ -786,3 +786,50 @@ export interface ImportLinksPreview {
   items: ArtworkIntegrityReport[];
   library_root_missing: boolean;
 }
+
+export interface SyncStateView {
+  account_id: string;
+  restrict: string;
+  anchor_window: number[];
+  last_synced_at: string | null;
+  last_scan_status: string | null;
+  resume_cursor: string | null;
+}
+
+export interface SyncItemView {
+  pixiv_id: number;
+  restrict: string;
+  title: string | null;
+  author_name: string | null;
+  thumb_url: string | null;
+  page_count: number | null;
+  is_r18: boolean;
+  status: string;
+  first_seen_at: string | null;
+}
+
+export interface StreamSyncOutcome {
+  restrict: string;
+  pages_scanned: number;
+  new_discovered: number;
+  hit_anchor: boolean;
+  circuit_breaker_hit: boolean;
+  anchor_advanced: boolean;
+  error: string | null;
+}
+
+export interface BookmarkSyncStatusResponse {
+  initialized: boolean;
+  account_id: string | null;
+  states: SyncStateView[];
+  pending_count: number;
+  has_circuit_breaker: boolean;
+}
+
+export interface BookmarkSyncCheckResponse {
+  states: SyncStateView[];
+  outcomes: StreamSyncOutcome[];
+  pending_items: SyncItemView[];
+  integrity_reports: ArtworkIntegrityReport[];
+  has_circuit_breaker: boolean;
+}

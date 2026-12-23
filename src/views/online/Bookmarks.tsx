@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from "react";
-import { Bookmark, CheckSquare, Download, Loader2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bookmark, CheckSquare, Download, Loader2, RefreshCw, X } from "lucide-react";
 
 import { BatchConfirmDialog, type BatchConfirmCandidate } from "../../components/batch/BatchConfirmDialog";
 import { OnlineFeed } from "../../components/online/OnlineFeed";
@@ -11,6 +11,8 @@ import { useUi } from "../../stores/ui";
 import type {
   ArtworkIntegrityReport,
   BatchItemInput,
+  BookmarkSyncCheckResponse,
+  BookmarkSyncStatusResponse,
   ConfirmBatchReport,
   OnlineIllust,
   OnlinePage,
@@ -53,8 +55,110 @@ export function Bookmarks() {
     sourceLabel: string;
     filterNotice: string | null;
     candidates: BatchConfirmCandidate[];
+    fromAutoSync?: boolean;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<BookmarkSyncStatusResponse | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const loadSyncStatus = useCallback(() => {
+    void call<BookmarkSyncStatusResponse>(CMD.bookmarkSyncStatus)
+      .then(setSyncStatus)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (hasToken) loadSyncStatus();
+  }, [hasToken, loadSyncStatus]);
+
+  const initSyncTop = async () => {
+    setSyncBusy(true);
+    try {
+      const res = await call<BookmarkSyncStatusResponse>(CMD.bookmarkSyncInitTop);
+      setSyncStatus(res);
+      pushToast({
+        title: "已建立公开+私密同步起点",
+        detail: "后续只检测比当前顶部更新的收藏，不会下载历史旧收藏。",
+        tone: "info",
+      });
+    } catch (reason) {
+      pushToast({
+        title: "初始化同步起点失败",
+        detail: isAppError(reason) ? reason.message : String(reason),
+        tone: "error",
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const checkNewBookmarks = async () => {
+    setSyncBusy(true);
+    try {
+      const res = await call<BookmarkSyncCheckResponse>(CMD.bookmarkSyncCheck, { maxPages: 20 });
+      loadSyncStatus();
+      if (res.pending_items.length === 0) {
+        pushToast({
+          title: res.has_circuit_breaker ? "触发安全熔断，请检查同步起点" : "没有发现新的收藏作品",
+          tone: res.has_circuit_breaker ? "error" : "info",
+        });
+        return;
+      }
+      const reportMap = new Map(res.integrity_reports.map((r) => [r.pixiv_id, r]));
+      setConfirmState({
+        title: "发现新收藏待确认",
+        sourceLabel: "双锚点增量同步（公开 + 私密）",
+        filterNotice: res.has_circuit_breaker
+          ? "注意：部分收藏流触发 20 页安全熔断，锚点未推进。"
+          : "提示：取消勾选的作品默认暂缓，下次检查仍会提醒。",
+        candidates: res.pending_items.map((item) => ({
+          pixiv_id: item.pixiv_id,
+          title: item.title,
+          author_name: item.author_name,
+          thumb_url: item.thumb_url,
+          is_r18: item.is_r18,
+          remote_page_count: item.page_count,
+          integrity: reportMap.get(item.pixiv_id)?.status ?? { kind: "not_downloaded" },
+        })),
+        fromAutoSync: true,
+      });
+    } catch (reason) {
+      pushToast({
+        title: "检查新收藏失败",
+        detail: isAppError(reason) ? reason.message : String(reason),
+        tone: "error",
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const setAnchorAt = useCallback(
+    (anchor: OnlineIllust) => {
+      const raw = snapRef.current.rawItems;
+      const idx = raw.findIndex((it) => it.illust_id === anchor.illust_id);
+      const windowIds = idx >= 0 ? raw.slice(idx, idx + 5).map((it) => it.illust_id) : [anchor.illust_id];
+      void call(CMD.bookmarkSyncSetAnchor, {
+        request: { restrict, window_ids: windowIds },
+      })
+        .then(() => {
+          loadSyncStatus();
+          pushToast({
+            title: "已设为自动同步起点",
+            detail: `已记录 ${windowIds.length} 个防删图锚点 ID，后续仅捕获比此作品更新的${restrict === "public" ? "公开" : "私密"}收藏。`,
+            tone: "info",
+          });
+        })
+        .catch((reason) => {
+          pushToast({
+            title: "设置同步起点失败",
+            detail: isAppError(reason) ? reason.message : String(reason),
+            tone: "error",
+          });
+        });
+    },
+    [loadSyncStatus, pushToast, restrict],
+  );
 
   const handleFeedSnapshot = useCallback((snap: FeedSnapshot) => {
     snapRef.current = snap;
@@ -244,19 +348,37 @@ export function Bookmarks() {
     [fetchingOlder, hasActiveFilter, openConfirmFor, pushToast, restrict, useFilteredOnly],
   );
 
-  const handleConfirmBatch = async (selected: BatchItemInput[]) => {
+  const handleConfirmBatch = async (selected: BatchItemInput[], unselectedIds: number[]) => {
+    const isAutoSync = Boolean(confirmState?.fromAutoSync);
     setConfirmBusy(true);
     try {
       const report = await call<ConfirmBatchReport>(CMD.queueConfirmBatch, {
         request: {
-          source: "bookmark_batch",
-          filter_summary: `我的${restrict === "public" ? "公开" : "私密"}收藏批量下载`,
+          source: isAutoSync ? "auto_sync" : "bookmark_batch",
+          filter_summary: isAutoSync
+            ? "自动发现的新收藏（双流同步）"
+            : `我的${restrict === "public" ? "公开" : "私密"}收藏批量下载`,
           items: selected,
         },
       });
+      if (isAutoSync) {
+        await call(CMD.bookmarkSyncResolve, {
+          request: {
+            queued_ids: selected.map((x) => x.pixiv_id),
+            deferred_ids: unselectedIds,
+            ignored_ids: [],
+          },
+        });
+        loadSyncStatus();
+      }
       pushToast({
         title: `已加入持久化队列 ${report.enqueued} 件`,
-        detail: report.skipped_existing > 0 ? `跳过重复项 ${report.skipped_existing} 件` : undefined,
+        detail:
+          isAutoSync && unselectedIds.length > 0
+            ? `${unselectedIds.length} 件未勾选，已暂缓（下次仍提醒）`
+            : report.skipped_existing > 0
+              ? `跳过重复项 ${report.skipped_existing} 件`
+              : undefined,
         tone: "info",
       });
       setConfirmState(null);
@@ -305,6 +427,19 @@ export function Bookmarks() {
               </button>
             </div>
           )}
+          {!syncStatus?.initialized ? (
+            <Button icon={<RefreshCw size={14} />} disabled={syncBusy} onClick={() => void initSyncTop()}>
+              {syncBusy ? "初始化中…" : "设当前顶部为同步起点"}
+            </Button>
+          ) : (
+            <Button icon={<RefreshCw size={14} className={syncBusy ? "animate-spin" : undefined} />} disabled={syncBusy} onClick={() => void checkNewBookmarks()}>
+              {syncBusy
+                ? "检查中…"
+                : syncStatus.pending_count > 0
+                  ? `检查新收藏（待确认 ${syncStatus.pending_count}）`
+                  : "检查新收藏"}
+            </Button>
+          )}
           <Button
             icon={<CheckSquare size={14} />}
             variant={selectionMode ? "primary" : "outline"}
@@ -334,6 +469,9 @@ export function Bookmarks() {
         onToggleSelect={toggleSelect}
         onRangeDownloadNewer={rangeDownloadNewer}
         onRangeDownloadOlder={(item) => void rangeDownloadOlder(item)}
+        extraMenuItemsFor={(item) => [
+          { label: "设为自动同步起点", onSelect: () => setAnchorAt(item) },
+        ]}
         onFeedSnapshot={handleFeedSnapshot}
       />
 
@@ -403,7 +541,7 @@ export function Bookmarks() {
           candidates={confirmState.candidates}
           busy={confirmBusy}
           onCancel={() => setConfirmState(null)}
-          onConfirm={(selected) => void handleConfirmBatch(selected)}
+          onConfirm={(selected, unselected) => void handleConfirmBatch(selected, unselected)}
         />
       )}
     </div>

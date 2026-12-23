@@ -119,6 +119,13 @@ export const CMD = {
   archiveUnpackArtwork: "archive_unpack_artwork",
   // 聊天记录 / 文本批量链接导入
   importParseLinks: "import_parse_links",
+  // 双锚点收藏自动增量同步
+  bookmarkSyncStatus: "bookmark_sync_status",
+  bookmarkSyncInitTop: "bookmark_sync_init_top",
+  bookmarkSyncSetAnchor: "bookmark_sync_set_anchor",
+  bookmarkSyncCheck: "bookmark_sync_check",
+  bookmarkSyncPending: "bookmark_sync_pending",
+  bookmarkSyncResolve: "bookmark_sync_resolve",
 } as const;
 
 /** 事件名唯一真源；Rust 侧常量见 commands 模块的 `*_EVENT`。 */
