@@ -506,6 +506,12 @@ export function Organizer() {
               </Button>
               <span className="text-micro text-text-3">预演阶段不会创建、修改或移动任何文件。</span>
             </div>
+
+            {busy && (
+              <div className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-micro text-text">
+                正在遍历所选目录、校验 ZIP 与比对重名文件，大目录首次预演可能需要数秒至数十秒，请稍候…
+              </div>
+            )}
           </div>
         </SectionCard>
 

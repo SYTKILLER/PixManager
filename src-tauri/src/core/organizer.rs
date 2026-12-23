@@ -334,24 +334,19 @@ fn strip_windows_verbatim(path: &Path) -> PathBuf {
     }
 }
 
-/// 规范化路径以便做安全的父子包含判断（Windows 忽略大小写与分隔符差异）。
-fn normalize_for_compare(path: &Path) -> String {
-    let cleaned = std::fs::canonicalize(path)
-        .map(|p| strip_windows_verbatim(&p))
-        .unwrap_or_else(|_| {
-            // 对尚未存在的目录逐段规范化（消除 `.` 与 `..`）
-            let mut out = PathBuf::new();
-            for comp in path.components() {
-                match comp {
-                    Component::CurDir => {}
-                    Component::ParentDir => {
-                        out.pop();
-                    }
-                    other => out.push(other.as_os_str()),
-                }
+/// 纯词法路径规范化（零磁盘系统调用，供 WalkDir 遍历与目标路径去重高频使用）。
+fn lexical_norm_key(path: &Path) -> String {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
             }
-            strip_windows_verbatim(&out)
-        });
+            other => out.push(other.as_os_str()),
+        }
+    }
+    let cleaned = strip_windows_verbatim(&out);
     let mut s = cleaned.to_string_lossy().replace('/', "\\");
     while s.len() > 3 && s.ends_with('\\') {
         s.pop();
@@ -361,6 +356,14 @@ fn normalize_for_compare(path: &Path) -> String {
         s = s.to_ascii_lowercase();
     }
     s
+}
+
+/// 规范化顶层目录路径（解析符号链接/盘符真实路径，仅在预检阶段调用一次）。
+fn normalize_for_compare(path: &Path) -> String {
+    match std::fs::canonicalize(path) {
+        Ok(p) => lexical_norm_key(&strip_windows_verbatim(&p)),
+        Err(_) => lexical_norm_key(path),
+    }
 }
 
 /// 判断 `child` 是否等于 `parent` 或位于 `parent` 之下。
@@ -538,8 +541,15 @@ struct DbArtworkHint {
     zero_based_hashes: HashMap<String, i64>,
 }
 
-fn load_db_hints(conn: &Connection, pixiv_ids: &BTreeSet<i64>) -> HashMap<i64, DbArtworkHint> {
-    let mut map = HashMap::new();
+struct DbHints {
+    artworks: HashMap<i64, DbArtworkHint>,
+    /// `(lexical_norm_path, file_size, mtime) -> sha256` 缓存，避免对已扫描文件重复读盘算哈希。
+    path_sha_cache: HashMap<String, (Option<i64>, Option<i64>, String)>,
+}
+
+fn load_db_hints(conn: &Connection, pixiv_ids: &BTreeSet<i64>) -> DbHints {
+    let mut artworks = HashMap::new();
+    let mut path_sha_cache = HashMap::new();
     for chunk in pixiv_ids.iter().copied().collect::<Vec<_>>().chunks(500) {
         let placeholders = vec!["?"; chunk.len()].join(",");
         let sql = format!(
@@ -562,11 +572,11 @@ fn load_db_hints(conn: &Connection, pixiv_ids: &BTreeSet<i64>) -> HashMap<i64, D
         }) else {
             continue;
         };
-        let mut art_id_to_pid = Vec::new();
+        let mut art_id_to_pid: HashMap<i64, i64> = HashMap::new();
         for row in rows.flatten() {
             let (art_id, pid, title, author, remote_n) = row;
-            art_id_to_pid.push((art_id, pid));
-            map.insert(
+            art_id_to_pid.insert(art_id, pid);
+            artworks.insert(
                 pid,
                 DbArtworkHint {
                     remote_page_count: remote_n,
@@ -576,24 +586,43 @@ fn load_db_hints(conn: &Connection, pixiv_ids: &BTreeSet<i64>) -> HashMap<i64, D
                 },
             );
         }
-        // 仅在已知作品上读取已有 sha256 -> page 锚点（帮助跨来源判定偏移量）
-        for (art_id, pid) in art_id_to_pid {
-            if let Ok(mut img_stmt) = conn.prepare(
-                "SELECT page, sha256 FROM images WHERE artwork_id = ?1 AND sha256 IS NOT NULL",
-            ) {
-                if let Ok(img_rows) = img_stmt.query_map([art_id], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                }) {
-                    if let Some(hint) = map.get_mut(&pid) {
-                        for (page, sha) in img_rows.flatten() {
-                            hint.zero_based_hashes.entry(sha).or_insert(page);
+        if art_id_to_pid.is_empty() {
+            continue;
+        }
+        // 批量一次查询本批全部作品的 images 记录，彻底消除 N+1 查询
+        let art_ids: Vec<i64> = art_id_to_pid.keys().copied().collect();
+        let img_ph = vec!["?"; art_ids.len()].join(",");
+        let img_sql = format!(
+            "SELECT artwork_id, page, sha256, path, file_size, mtime
+               FROM images
+              WHERE artwork_id IN ({img_ph}) AND sha256 IS NOT NULL"
+        );
+        if let Ok(mut img_stmt) = conn.prepare(&img_sql) {
+            if let Ok(img_rows) = img_stmt.query_map(rusqlite::params_from_iter(art_ids.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            }) {
+                for (art_id, page, sha, path, fsize, mtime) in img_rows.flatten() {
+                    if let Some(&pid) = art_id_to_pid.get(&art_id) {
+                        if let Some(hint) = artworks.get_mut(&pid) {
+                            hint.zero_based_hashes.entry(sha.clone()).or_insert(page);
                         }
                     }
+                    path_sha_cache.insert(lexical_norm_key(Path::new(&path)), (fsize, mtime, sha));
                 }
             }
         }
     }
-    map
+    DbHints {
+        artworks,
+        path_sha_cache,
+    }
 }
 
 fn pick_best_hint(files: &[ScannedFile], fallback: &str) -> String {
@@ -647,7 +676,7 @@ fn page_base_note(decision: &PageBaseDecision) -> String {
 
 /// 为避免两个不同作品因模板渲染后意外同名覆盖，在 plan 内登记已占用目标路径。
 fn reserve_unique_target(candidate: PathBuf, reserved: &mut HashSet<String>) -> PathBuf {
-    let key = normalize_for_compare(&candidate);
+    let key = lexical_norm_key(&candidate);
     if reserved.insert(key) {
         return candidate;
     }
@@ -663,7 +692,7 @@ fn reserve_unique_target(candidate: PathBuf, reserved: &mut HashSet<String>) -> 
         .unwrap_or_default();
     for idx in 2..1000 {
         let next = parent.join(format!("{stem} ({idx}){ext}"));
-        if reserved.insert(normalize_for_compare(&next)) {
+        if reserved.insert(lexical_norm_key(&next)) {
             return next;
         }
     }
@@ -681,6 +710,7 @@ pub fn build_plan(
     let (walk_sources, all_sources, output_dir, unrec_dir, mut warnings) =
         validate_and_prepare_dirs(req, app_data_dir)?;
 
+    let output_norm = normalize_for_compare(&output_dir);
     let unrec_norm = unrec_dir.as_deref().map(normalize_for_compare);
     let data_norm = app_data_dir.map(normalize_for_compare);
 
@@ -707,7 +737,7 @@ pub fn build_plan(
                 if storage::is_internal_dir_name(&name) {
                     return false;
                 }
-                let norm = normalize_for_compare(e.path());
+                let norm = lexical_norm_key(e.path());
                 if let Some(ref un) = unrec_norm {
                     if is_same_or_inside(&norm, un) {
                         return false;
@@ -718,7 +748,7 @@ pub fn build_plan(
                         return false;
                     }
                 }
-                if is_same_or_inside(&norm, &normalize_for_compare(&output_dir)) {
+                if is_same_or_inside(&norm, &output_norm) {
                     return false;
                 }
             }
@@ -741,7 +771,7 @@ pub fn build_plan(
                 continue;
             }
             let path = entry.path();
-            let norm_file = normalize_for_compare(path);
+            let norm_file = lexical_norm_key(path);
             if !seen_files.insert(norm_file.clone()) {
                 continue;
             }
@@ -859,14 +889,27 @@ pub fn build_plan(
     let all_ids: BTreeSet<i64> = groups.keys().copied().collect();
     let db_hints = conn
         .map(|c| load_db_hints(c, &all_ids))
-        .unwrap_or_default();
+        .unwrap_or_else(|| DbHints {
+            artworks: HashMap::new(),
+            path_sha_cache: HashMap::new(),
+        });
+
+    let cached_sha = |f: &ScannedFile| -> Option<String> {
+        let key = lexical_norm_key(&f.path);
+        let (sz, mt, sha) = db_hints.path_sha_cache.get(&key)?;
+        if *sz == Some(f.size as i64) && (*mt == f.mtime || mt.is_none()) {
+            Some(sha.clone())
+        } else {
+            None
+        }
+    };
 
     let mut works: Vec<PlannedWork> = Vec::new();
     let mut duplicates: Vec<PlannedDuplicate> = Vec::new();
     let mut reserved_targets: HashSet<String> = HashSet::new();
 
     for (pixiv_id, mut group) in groups {
-        let hint = db_hints.get(&pixiv_id);
+        let hint = db_hints.artworks.get(&pixiv_id);
 
         // 情况 A：既有散图又有合法作品 ZIP → 标记冲突，保留现场交由人工决定，绝不盲目覆盖。
         if !group.loose_files.is_empty() && !group.valid_zips.is_empty() {
@@ -1041,15 +1084,15 @@ pub fn build_plan(
             PageBasePreference::Unknown
         };
 
-        // 只有无 p0 且无足够证据时，才按需计算哈希以辅助跨来源锚定（P2-03）
+        // 只有无 p0、未设置来源预设且数据库存在锚点时，才优先复用缓存哈希（仅缓存未命中时才读盘）
         let has_p0 = group.loose_files.iter().any(|f| f.parsed.page == 0);
         let db_anchors = hint
             .map(|h| &h.zero_based_hashes)
             .filter(|m| !m.is_empty());
-        if !has_p0 && db_anchors.is_some() {
+        if !has_p0 && source_pref == PageBasePreference::Unknown && db_anchors.is_some() {
             for f in &mut group.loose_files {
                 if f.sha256.is_none() {
-                    f.sha256 = journal::file_sha256(&f.path).ok();
+                    f.sha256 = cached_sha(f).or_else(|| journal::file_sha256(&f.path).ok());
                 }
             }
         }
@@ -1109,16 +1152,58 @@ pub fn build_plan(
                 canonical_pages.push((norm_page, bucket.remove(0)));
                 continue;
             }
-            // 同 `(pixiv_id, page)` 多份文件 → 必须计算精确 SHA256 区分「真重复」vs「同页不同内容」
+            // KeepLarger 快路径：仅读取轻量图片头尺寸与文件大小即可确定保留项，
+            // 无需在 Dry-Run 阶段对海量重复图全量读盘算 SHA256！
+            if req.same_page_policy == SamePageConflictPolicy::KeepLarger {
+                let mut all_versions: Vec<(u64, ScannedFile)> = bucket
+                    .into_iter()
+                    .map(|f| (file_pixel_area(&f.path), f))
+                    .collect();
+                all_versions.sort_by(|(area_a, a), (area_b, b)| {
+                    area_b
+                        .cmp(area_a)
+                        .then_with(|| b.size.cmp(&a.size))
+                        .then_with(|| a.path.cmp(&b.path))
+                });
+                let (_, keep) = all_versions.remove(0);
+                for (_, loser) in all_versions {
+                    let sha = loser
+                        .sha256
+                        .clone()
+                        .or_else(|| cached_sha(&loser))
+                        .unwrap_or_default();
+                    pending_dups.push(PlannedDuplicate {
+                        pixiv_id,
+                        page: norm_page,
+                        sha256: sha,
+                        kept_path: keep.path.to_string_lossy().into_owned(),
+                        duplicate_path: loser.path.to_string_lossy().into_owned(),
+                        size: loser.size,
+                        mtime: loser.mtime,
+                        action: if req.copy_only {
+                            "skip".to_string()
+                        } else {
+                            "trash".to_string()
+                        },
+                    });
+                }
+                canonical_pages.push((norm_page, keep));
+                continue;
+            }
+            // KeepBoth 模式：计算精确 SHA256 区分「真重复」vs「同页不同内容」（优先复用 SQLite 缓存）
             let mut by_sha: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
             for mut item in bucket {
                 if item.sha256.is_none() {
-                    match journal::file_sha256(&item.path) {
-                        Ok(h) => item.sha256 = Some(h),
-                        Err(err) => {
-                            hash_error = true;
-                            warnings.push(format!("计算哈希失败 {}：{err}", item.path.display()));
-                            break;
+                    if let Some(hit) = cached_sha(&item) {
+                        item.sha256 = Some(hit);
+                    } else {
+                        match journal::file_sha256(&item.path) {
+                            Ok(h) => item.sha256 = Some(h),
+                            Err(err) => {
+                                hash_error = true;
+                                warnings.push(format!("计算哈希失败 {}：{err}", item.path.display()));
+                                break;
+                            }
                         }
                     }
                 }
