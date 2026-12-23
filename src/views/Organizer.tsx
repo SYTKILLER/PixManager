@@ -57,6 +57,30 @@ const WORK_MODE_LABEL: Record<string, string> = {
   standalone_zip: "独立 ZIP",
 };
 
+const ORGANIZER_CONFIG_KEY = "pixmanager.organizer-config";
+
+interface SavedOrganizerConfig {
+  sources: SourceDirConfig[];
+  outputDir: string;
+  unrecognizedDir: string;
+  copyOnly: boolean;
+  moveUnrecognized: boolean;
+  applyAutoZip: boolean;
+  updateIndex: boolean;
+  samePagePolicy: SamePageConflictPolicy;
+}
+
+function loadSavedConfig(): Partial<SavedOrganizerConfig> {
+  try {
+    const raw = window.localStorage.getItem(ORGANIZER_CONFIG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<SavedOrganizerConfig>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
@@ -77,14 +101,49 @@ export function Organizer() {
   const pushToast = useUi((s) => s.pushToast);
   const bumpLibrary = useUi((s) => s.bumpLibrary);
 
-  const [sources, setSources] = useState<SourceDirConfig[]>([]);
-  const [outputDir, setOutputDir] = useState("");
-  const [unrecognizedDir, setUnrecognizedDir] = useState("E:\\Pictures\\Pixiv\\UnSorted");
-  const [copyOnly, setCopyOnly] = useState(true);
-  const [moveUnrecognized, setMoveUnrecognized] = useState(false);
-  const [applyAutoZip, setApplyAutoZip] = useState(true);
-  const [updateIndex, setUpdateIndex] = useState(true);
-  const [samePagePolicy, setSamePagePolicy] = useState<SamePageConflictPolicy>("keep_larger");
+  const [initial] = useState<Partial<SavedOrganizerConfig>>(() => loadSavedConfig());
+  const [sources, setSources] = useState<SourceDirConfig[]>(() =>
+    Array.isArray(initial.sources) ? initial.sources : [],
+  );
+  const [outputDir, setOutputDir] = useState(() => initial.outputDir ?? "");
+  const [unrecognizedDir, setUnrecognizedDir] = useState(
+    () => initial.unrecognizedDir ?? "E:\\Pictures\\Pixiv\\UnSorted",
+  );
+  const [copyOnly, setCopyOnly] = useState(() => initial.copyOnly ?? true);
+  const [moveUnrecognized, setMoveUnrecognized] = useState(() => initial.moveUnrecognized ?? false);
+  const [applyAutoZip, setApplyAutoZip] = useState(() => initial.applyAutoZip ?? true);
+  const [updateIndex, setUpdateIndex] = useState(() => initial.updateIndex ?? true);
+  const [samePagePolicy, setSamePagePolicy] = useState<SamePageConflictPolicy>(
+    () => initial.samePagePolicy ?? "keep_larger",
+  );
+
+  // 自动记住上次配置的源目录、页码预设、输出目录与开关，下次打开无需重选
+  useEffect(() => {
+    try {
+      const payload: SavedOrganizerConfig = {
+        sources,
+        outputDir,
+        unrecognizedDir,
+        copyOnly,
+        moveUnrecognized,
+        applyAutoZip,
+        updateIndex,
+        samePagePolicy,
+      };
+      window.localStorage.setItem(ORGANIZER_CONFIG_KEY, JSON.stringify(payload));
+    } catch {
+      // 存储受限时静默忽略
+    }
+  }, [
+    sources,
+    outputDir,
+    unrecognizedDir,
+    copyOnly,
+    moveUnrecognized,
+    applyAutoZip,
+    updateIndex,
+    samePagePolicy,
+  ]);
 
   const [busy, setBusy] = useState(false);
   const [executing, setExecuting] = useState(false);
