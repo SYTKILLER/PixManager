@@ -218,6 +218,7 @@ pub fn run() {
             commands::sync::sync_metadata,
             commands::task::cancel_task,
             commands::task::task_snapshot,
+            commands::thumbnails::backfill_missing_thumbnails,
             commands::update::app_info,
             commands::take_startup_notice,
             commands::subs::repair_incomplete_images,

@@ -20,7 +20,7 @@ import { CMD, call, isAppError } from "../../lib/ipc";
 import { taskIpc } from "../../lib/ipcTyped";
 import { planLocalSidebar } from "../../lib/viewNav";
 import { activeTaskOf, useUi, type ViewKey } from "../../stores/ui";
-import type { Stats } from "../../types/ipc";
+import type { BackfillThumbnailsReport, Stats } from "../../types/ipc";
 import { ActionMenu } from "../ui/ActionMenu";
 import { SidebarFrame, SidebarItem } from "./SidebarFrame";
 
@@ -75,6 +75,43 @@ export function Sidebar() {
 
   const tasks = useUi((s) => s.tasks);
   const bumpData = useUi((s) => s.bumpData);
+  const bumpLibrary = useUi((s) => s.bumpLibrary);
+
+  const [thumbRunning, setThumbRunning] = useState(false);
+
+  // 「补齐缺失缩略图」：多核并行补齐全库缺失的 400px 封面（兼容普通图片与 ZIP 归档）
+  const runBackfillThumbnails = async () => {
+    if (thumbRunning) return;
+    if (activeTaskOf(tasks, "scan")) {
+      pushToast({
+        tone: "info",
+        title: "有扫描或缩略图任务在运行，请稍候",
+        detail: "同类任务不能同时跑两次",
+      });
+      return;
+    }
+    setThumbRunning(true);
+    try {
+      const report = await call<BackfillThumbnailsReport>(CMD.backfillMissingThumbnails);
+      pushToast({
+        tone: report.failed > 0 ? "error" : "info",
+        title: report.cancelled ? "已取消补齐缩略图" : "缩略图补齐完成",
+        detail:
+          report.total_missing === 0
+            ? "所有作品都已有 400px 缩略图，无需补齐"
+            : `新增 ${report.generated} / ${report.total_missing} · 失败 ${report.failed}`,
+      });
+      if (report.generated > 0) bumpLibrary();
+    } catch (reason: unknown) {
+      pushToast({
+        tone: "error",
+        title: "补齐缩略图失败",
+        detail: isAppError(reason) ? reason.message : String(reason),
+      });
+    } finally {
+      setThumbRunning(false);
+    }
+  };
 
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -206,6 +243,7 @@ export function Sidebar() {
             footer={stats && `${stats.artworks} 件作品 · ${stats.images} 张图 · ${stats.authors} 位作者`}
             items={[
               { label: "扫描图片", icon: <ScanLine size={16} />, onSelect: () => setScanOpen(true) },
+              { label: "补齐缺失缩略图", icon: <Images size={16} />, disabled: thumbRunning, onSelect: () => void runBackfillThumbnails() },
               { label: "同步元数据", icon: <RefreshCw size={16} />, disabled: syncing,
                 title: "按住 Shift 点击可全量同步", onSelect: (event) => void runSync(event.shiftKey) },
               { label: "订阅更新", icon: <Bell size={16} />, disabled: subRunning, onSelect: runSubs },

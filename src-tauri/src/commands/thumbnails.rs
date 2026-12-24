@@ -1,10 +1,19 @@
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use image::ImageReader;
 use rusqlite::{params, Connection};
+use tauri::{AppHandle, State};
+use zip::ZipArchive;
+
+use super::task::{TaskKind, TaskRegistry, TaskUpdate};
+use crate::error::{AppError, AppResult};
+use crate::platform::paths;
 
 /// 缩略图长边像素（T07 验收项）
 pub const THUMBNAIL_LONG_EDGE: u32 = 400;
@@ -71,19 +80,8 @@ pub fn replace_thumbnail(source: &Path, target: &Path) -> Result<(), String> {
     write_thumbnail(source, target)
 }
 
-/// 把 `source` 缩成 400px 长边 JPEG 写到 `target`。
-fn write_thumbnail(source: &Path, target: &Path) -> Result<(), String> {
-    let decoded = if super::webm::is_webm(source) {
-        super::webm::first_frame(source).map_err(|e| e.message)?
-    } else {
-        ImageReader::open(source)
-            .map_err(|error| format!("打开失败: {error}"))?
-            .with_guessed_format()
-            .map_err(|error| format!("识别格式失败: {error}"))?
-            .decode()
-            .map_err(|error| format!("解码失败: {error}"))?
-    };
-
+/// 把已解码的 `DynamicImage` 缩成 400px 长边 JPEG 并原子写入 `target`。
+fn save_resized_thumbnail(decoded: image::DynamicImage, target: &Path) -> Result<(), String> {
     let (width, height) = (decoded.width(), decoded.height());
     if width == 0 || height == 0 {
         return Err("尺寸为 0".to_string());
@@ -117,6 +115,88 @@ fn write_thumbnail(source: &Path, target: &Path) -> Result<(), String> {
         return Err(format!("改名失败: {error}"));
     }
     Ok(())
+}
+
+/// 把 `source` 缩成 400px 长边 JPEG 写到 `target`。
+fn write_thumbnail(source: &Path, target: &Path) -> Result<(), String> {
+    let decoded = if super::webm::is_webm(source) {
+        super::webm::first_frame(source).map_err(|e| e.message)?
+    } else {
+        ImageReader::open(source)
+            .map_err(|error| format!("打开失败: {error}"))?
+            .with_guessed_format()
+            .map_err(|error| format!("识别格式失败: {error}"))?
+            .decode()
+            .map_err(|error| format!("解码失败: {error}"))?
+    };
+    save_resized_thumbnail(decoded, target)
+}
+
+/// 从内存图片字节直接生成 400px 封面缩略图（用于 ZIP 归档封面提取）。
+pub fn write_thumbnail_from_bytes(bytes: &[u8], target: &Path) -> Result<(), String> {
+    let decoded = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("识别格式失败: {error}"))?
+        .decode()
+        .map_err(|error| format!("解码失败: {error}"))?;
+    save_resized_thumbnail(decoded, target)
+}
+
+const ZIP_COVER_EXTS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp"];
+const ZIP_COVER_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 从 ZIP 归档包中提取封面图（优先 `entry_path`，否则取按名称排序的第一张图片）并生成 400px 缩略图。
+pub fn ensure_thumbnail_from_zip(
+    zip_path: &Path,
+    entry_path: Option<&str>,
+    target: &Path,
+) -> Result<bool, String> {
+    if target.is_file() {
+        return Ok(false);
+    }
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("打开 ZIP 失败: {e}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 ZIP 失败: {e}"))?;
+
+    let chosen_name = if let Some(exact) = entry_path.filter(|s| !s.is_empty()) {
+        if archive.by_name(exact).is_ok() {
+            Some(exact.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+    .or_else(|| {
+        let mut candidates: Vec<String> = (0..archive.len())
+            .filter_map(|i| {
+                let name = archive.name_for_index(i)?.to_string();
+                let ext = Path::new(&name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())?;
+                ZIP_COVER_EXTS.contains(&ext.as_str()).then_some(name)
+            })
+            .collect();
+        candidates.sort();
+        candidates.into_iter().next()
+    });
+
+    let Some(name) = chosen_name else {
+        return Err("ZIP 内未找到受支持的封面图片".to_string());
+    };
+    let mut entry = archive
+        .by_name(&name)
+        .map_err(|e| format!("读取 ZIP 条目失败: {e}"))?;
+    if entry.size() > ZIP_COVER_MAX_BYTES {
+        return Err("ZIP 封面条目体积超限".to_string());
+    }
+    let mut buf = Vec::with_capacity(entry.size().min(4 * 1024 * 1024) as usize);
+    entry
+        .take(ZIP_COVER_MAX_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("解压 ZIP 封面失败: {e}"))?;
+    write_thumbnail_from_bytes(&buf, target)?;
+    Ok(true)
 }
 
 /// 同目录、带进程号与序号的临时文件名：并发下载/扫描不会互相踩半成品。
@@ -246,6 +326,293 @@ pub fn queue(source: PathBuf, thumb_target: Option<PathBuf>, image_id: i64) {
             image_id,
         });
     }
+}
+
+/// 轻量按需封面补齐任务（画廊浏览时发现缺缩略图自动投递，不卡主线程）。
+pub enum CoverSource {
+    File(PathBuf),
+    Zip {
+        archive_path: PathBuf,
+        entry_path: Option<String>,
+    },
+}
+
+struct LazyCoverJob {
+    pixiv_id: i64,
+    source: CoverSource,
+    target: PathBuf,
+}
+
+struct LazyCoverPool {
+    tx: Mutex<Sender<LazyCoverJob>>,
+    inflight: Arc<Mutex<HashSet<i64>>>,
+}
+
+static LAZY_COVER_POOL: OnceLock<LazyCoverPool> = OnceLock::new();
+
+fn lazy_cover_pool() -> &'static LazyCoverPool {
+    LAZY_COVER_POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<LazyCoverJob>();
+        let rx = Arc::new(Mutex::new(rx));
+        let inflight = Arc::new(Mutex::new(HashSet::<i64>::new()));
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 4);
+        for idx in 0..workers {
+            let rx_w = Arc::clone(&rx);
+            let inflight_w = Arc::clone(&inflight);
+            let _ = std::thread::Builder::new()
+                .name(format!("cover-worker-{idx}"))
+                .spawn(move || loop {
+                    let job = {
+                        let Ok(guard) = rx_w.lock() else { break };
+                        guard.recv().ok()
+                    };
+                    let Some(job) = job else { break };
+                    match &job.source {
+                        CoverSource::File(p) => {
+                            let _ = ensure_thumbnail(p, &job.target);
+                        }
+                        CoverSource::Zip {
+                            archive_path,
+                            entry_path,
+                        } => {
+                            let _ = ensure_thumbnail_from_zip(
+                                archive_path,
+                                entry_path.as_deref(),
+                                &job.target,
+                            );
+                        }
+                    }
+                    if let Ok(mut set) = inflight_w.lock() {
+                        set.remove(&job.pixiv_id);
+                    }
+                });
+        }
+        LazyCoverPool {
+            tx: Mutex::new(tx),
+            inflight,
+        }
+    })
+}
+
+/// 非阻塞投递画廊缺失封面到多线程后台池（同一 `pixiv_id` 自动去重）。
+pub fn queue_lazy_cover(pixiv_id: i64, source: CoverSource, target: PathBuf) {
+    if target.is_file() {
+        return;
+    }
+    let pool = lazy_cover_pool();
+    let inserted = pool
+        .inflight
+        .lock()
+        .map(|mut set| set.insert(pixiv_id))
+        .unwrap_or(false);
+    if !inserted {
+        return;
+    }
+    if let Ok(tx) = pool.tx.lock() {
+        if tx
+            .send(LazyCoverJob {
+                pixiv_id,
+                source,
+                target,
+            })
+            .is_err()
+        {
+            if let Ok(mut set) = pool.inflight.lock() {
+                set.remove(&pixiv_id);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct BackfillThumbnailsReport {
+    pub total_missing: usize,
+    pub generated: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+}
+
+/// 全库多核并行补齐所有缺失的 400px 封面缩略图（同时支持普通图片与 ZIP 归档）。
+#[tauri::command]
+pub async fn backfill_missing_thumbnails(
+    app: AppHandle,
+    state: State<'_, TaskRegistry>,
+) -> AppResult<BackfillThumbnailsReport> {
+    let Some(slot) = state.begin_with_app(TaskKind::Scan, "正在检查缺失缩略图…", &app) else {
+        return Err(AppError::invalid("已有扫描或缩略图任务在运行"));
+    };
+    let cancel = slot.cancel();
+    let progress_task = slot.handle();
+
+    let result = tauri::async_runtime::spawn_blocking(move || -> AppResult<BackfillThumbnailsReport> {
+        let db_path = paths::db_path()?;
+        if !db_path.is_file() {
+            return Err(AppError::not_found("数据库尚未初始化"));
+        }
+        let thumbs_dir = paths::thumbnails_dir()?;
+        std::fs::create_dir_all(&thumbs_dir)?;
+        let conn = crate::db::open(&db_path)?;
+
+        // 一次查询所有作品的首张图片定位（兼容 file 与 zip）
+        let mut stmt = conn.prepare(
+            "SELECT a.pixiv_id,
+                    i.path,
+                    COALESCE(i.storage_type, 'file'),
+                    i.archive_path,
+                    i.entry_path,
+                    a.local_path
+               FROM artworks a
+               LEFT JOIN images i ON i.id = (
+                   SELECT i2.id FROM images i2
+                    WHERE i2.artwork_id = a.id
+                    ORDER BY i2.page ASC, i2.id ASC
+                    LIMIT 1
+               )",
+        )?;
+
+        let mut jobs: Vec<(i64, CoverSource, PathBuf)> = Vec::new();
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        for row in rows.flatten() {
+            let (pixiv_id, img_path, storage_type, archive_path, entry_path, local_path) = row;
+            if existing_cover(&thumbs_dir, pixiv_id).is_some() {
+                continue;
+            }
+            let target = thumbs_dir.join(thumbnail_name(pixiv_id));
+            let is_zip = storage_type.as_deref() == Some("zip")
+                || archive_path.as_deref().is_some_and(|s| !s.is_empty());
+            if is_zip {
+                if let Some(zip_p) = archive_path
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| local_path.filter(|s| s.to_ascii_lowercase().ends_with(".zip")))
+                {
+                    jobs.push((
+                        pixiv_id,
+                        CoverSource::Zip {
+                            archive_path: PathBuf::from(zip_p),
+                            entry_path: entry_path.filter(|s| !s.is_empty()),
+                        },
+                        target,
+                    ));
+                }
+            } else if let Some(file_p) = img_path.filter(|s| !s.is_empty()).or(local_path) {
+                jobs.push((pixiv_id, CoverSource::File(PathBuf::from(file_p)), target));
+            }
+        }
+        drop(stmt);
+        drop(conn);
+
+        let total = jobs.len();
+        if total == 0 {
+            return Ok(BackfillThumbnailsReport::default());
+        }
+
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8)
+            .min(total);
+        let next_idx = AtomicUsize::new(0);
+        let done_count = AtomicUsize::new(0);
+        let ok_count = AtomicUsize::new(0);
+        let fail_count = AtomicUsize::new(0);
+        let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
+
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    let (_, ref source, ref target) = jobs[idx];
+                    let res = match source {
+                        CoverSource::File(p) => ensure_thumbnail(p, target),
+                        CoverSource::Zip {
+                            archive_path,
+                            entry_path,
+                        } => ensure_thumbnail_from_zip(archive_path, entry_path.as_deref(), target),
+                    };
+                    match res {
+                        Ok(true) => {
+                            ok_count.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(false) => {}
+                        Err(_) => {
+                            fail_count.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    let done = done_count.fetch_add(1, Ordering::Relaxed) + 1;
+                    let should_emit = last_emit
+                        .lock()
+                        .map(|mut ts| {
+                            if ts.elapsed() >= Duration::from_millis(120) {
+                                *ts = Instant::now();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if should_emit {
+                        progress_task.report(
+                            TaskUpdate::default()
+                                .current(done)
+                                .total(total)
+                                .imported(ok_count.load(Ordering::Relaxed))
+                                .message("正在补齐缩略图…"),
+                        );
+                    }
+                });
+            }
+        });
+
+        Ok(BackfillThumbnailsReport {
+            total_missing: total,
+            generated: ok_count.load(Ordering::Relaxed),
+            failed: fail_count.load(Ordering::Relaxed),
+            cancelled: cancel.load(Ordering::Relaxed),
+        })
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("补齐缩略图任务异常退出：{e}")))?;
+
+    match &result {
+        Ok(rep) if rep.cancelled || slot.is_cancelled() => slot.cancelled(format!(
+            "已取消补齐缩略图：已生成 {} / {} · 失败 {}",
+            rep.generated, rep.total_missing, rep.failed
+        )),
+        Ok(rep) => {
+            slot.report(
+                TaskUpdate::default()
+                    .current(rep.total_missing)
+                    .total(rep.total_missing)
+                    .imported(rep.generated)
+                    .message("缩略图补齐完成"),
+            );
+            slot.succeed(format!(
+                "缩略图补齐完成：新增 {} · 失败 {}",
+                rep.generated, rep.failed
+            ));
+        }
+        Err(err) => slot.fail(err.message.clone()),
+    }
+
+    result
 }
 
 #[cfg(test)]

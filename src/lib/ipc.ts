@@ -58,6 +58,7 @@ export const CMD = {
   checkAllBookmarkSubs: "check_all_bookmark_subs",
   syncArtworks: "sync_artworks",
   regenerateThumbnails: "regenerate_thumbnails",
+  backfillMissingThumbnails: "backfill_missing_thumbnails",
   repairIncompleteImages: "repair_incomplete_images",
   takeStartupNotice: "take_startup_notice",
   importLegacy: "import_legacy",

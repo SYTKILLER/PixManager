@@ -938,6 +938,13 @@ export interface OrganizePlanPreview {
   unrecognized_truncated: boolean;
 }
 
+export interface BackfillThumbnailsReport {
+  total_missing: number;
+  generated: number;
+  failed: number;
+  cancelled: boolean;
+}
+
 export interface OrganizeProgress {
   job_id: string;
   phase: string;

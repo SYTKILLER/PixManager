@@ -1830,6 +1830,15 @@ pub fn execute_plan(
                     report.zips_packed += 1;
                     if plan.request.update_index {
                         let _ = upsert_artwork_index(conn, work, &idx_rows);
+                        if let Ok(thumbs_dir) = crate::platform::paths::thumbnails_dir() {
+                            let target = thumbs_dir.join(format!("{}.jpg", work.pixiv_id));
+                            let first_entry = idx_rows.first().and_then(|r| r.4.as_deref());
+                            let _ = crate::commands::thumbnails::ensure_thumbnail_from_zip(
+                                &zip_dst,
+                                first_entry,
+                                &target,
+                            );
+                        }
                     }
                     report.works_succeeded += 1;
                 }
@@ -1899,6 +1908,21 @@ pub fn execute_plan(
         if work_ok {
             if plan.request.update_index {
                 let _ = upsert_artwork_index(conn, work, &idx_rows);
+                if let Ok(thumbs_dir) = crate::platform::paths::thumbnails_dir() {
+                    let target = thumbs_dir.join(format!("{}.jpg", work.pixiv_id));
+                    if work.mode == "standalone_zip" {
+                        let _ = crate::commands::thumbnails::ensure_thumbnail_from_zip(
+                            Path::new(&work.target_path),
+                            None,
+                            &target,
+                        );
+                    } else if let Some(first) = idx_rows.first() {
+                        let _ = crate::commands::thumbnails::ensure_thumbnail(
+                            Path::new(&first.1),
+                            &target,
+                        );
+                    }
+                }
             }
             report.works_succeeded += 1;
         } else {

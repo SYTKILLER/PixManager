@@ -439,36 +439,75 @@ pub fn batch_delete_artworks(
     batch_delete_with(&conn, &data_dir, &artwork_ids, delete_files)
 }
 
-/// 卡片封面优先用 400px 缩略图。
+/// 卡片封面统一使用 400px 缩略图。
 ///
-/// `images.path` 存的是原图路径（旧库语义），两三千像素的 JPEG 一屏几十张同时解码
-/// 会把滚动拖垮；缩略图在 T07 的生成流程之前就已随旧库导入进来了，这里直接利用。
-/// 缩略图缺失时保留原图路径，不影响可用性。
-fn apply_thumbnail_paths(page: &mut Page<ArtworkCard>) {
+/// 缺失缩略图时绝不把数 MB 的原图或 `zip:...` 路径直接交给画廊卡片（一屏 60 张高清原图
+/// 会瞬间打爆 WebView2 解码与显存导致严重卡顿），而是置空占位并投递至多线程后台池按需生成。
+fn apply_thumbnail_paths(conn: &Connection, page: &mut Page<ArtworkCard>) {
     let Ok(dir) = paths::thumbnails_dir() else {
         return;
     };
     for card in &mut page.items {
         if let Some(candidate) = super::thumbnails::existing_cover(&dir, card.pixiv_id) {
             card.cover_path = Some(candidate.to_string_lossy().to_string());
+            continue;
         }
+        // 缺失缩略图：避免把原图/ZIP 塞进卡片，先置空占位并异步后台补齐
+        let target = dir.join(super::thumbnails::thumbnail_name(card.pixiv_id));
+        if card.storage_mode == "zip" {
+            let zip_loc: Option<(Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT i.archive_path, i.entry_path
+                       FROM images i
+                      WHERE i.artwork_id = ?1
+                      ORDER BY i.page ASC, i.id ASC
+                      LIMIT 1",
+                    [card.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            let archive_path = zip_loc
+                .as_ref()
+                .and_then(|(a, _)| a.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    card.source_path
+                        .clone()
+                        .filter(|s| s.to_ascii_lowercase().ends_with(".zip"))
+                });
+            let entry_path = zip_loc.and_then(|(_, e)| e).filter(|s| !s.is_empty());
+            if let Some(zip_p) = archive_path {
+                super::thumbnails::queue_lazy_cover(
+                    card.pixiv_id,
+                    super::thumbnails::CoverSource::Zip {
+                        archive_path: std::path::PathBuf::from(zip_p),
+                        entry_path,
+                    },
+                    target,
+                );
+            }
+        } else if let Some(src) = card
+            .cover_path
+            .as_deref()
+            .filter(|s| !s.is_empty() && !s.starts_with("zip:"))
+            .or(card.source_path.as_deref().filter(|s| !s.is_empty()))
+        {
+            super::thumbnails::queue_lazy_cover(
+                card.pixiv_id,
+                super::thumbnails::CoverSource::File(std::path::PathBuf::from(src)),
+                target,
+            );
+        }
+        card.cover_path = None;
     }
 }
 
 #[tauri::command]
-pub fn list_artworks(query: ListQuery) -> AppResult<Page<ArtworkCard>> {
-    let conn = open_library()?;
-    let mut page = list_page_with(&conn, &query)?;
-    apply_thumbnail_paths(&mut page);
-    Ok(page)
-}
-
-#[tauri::command]
-pub async fn refresh_artworks(query: ListQuery, page_count: u32) -> AppResult<Page<ArtworkCard>> {
+pub async fn list_artworks(query: ListQuery) -> AppResult<Page<ArtworkCard>> {
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_library()?;
-        let mut page = refresh_pages_with(&conn, &query, page_count)?;
-        apply_thumbnail_paths(&mut page);
+        let mut page = list_page_with(&conn, &query)?;
+        apply_thumbnail_paths(&conn, &mut page);
         Ok(page)
     })
     .await
@@ -476,11 +515,27 @@ pub async fn refresh_artworks(query: ListQuery, page_count: u32) -> AppResult<Pa
 }
 
 #[tauri::command]
-pub fn search_artworks(query: ListQuery) -> AppResult<Page<ArtworkCard>> {
-    let conn = open_library()?;
-    let mut page = list_page_with(&conn, &query)?;
-    apply_thumbnail_paths(&mut page);
-    Ok(page)
+pub async fn refresh_artworks(query: ListQuery, page_count: u32) -> AppResult<Page<ArtworkCard>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_library()?;
+        let mut page = refresh_pages_with(&conn, &query, page_count)?;
+        apply_thumbnail_paths(&conn, &mut page);
+        Ok(page)
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn search_artworks(query: ListQuery) -> AppResult<Page<ArtworkCard>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_library()?;
+        let mut page = list_page_with(&conn, &query)?;
+        apply_thumbnail_paths(&conn, &mut page);
+        Ok(page)
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))?
 }
 
 #[tauri::command]
