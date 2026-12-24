@@ -116,6 +116,8 @@ export function ArtworkList({
   const pendingSince = useRef<number | null>(null);
   // 侧栏重复点击的刷新信号
   const lastRefresh = useRef(refreshSignal ?? 0);
+  // 后台按需补齐缩略图后的自动轻刷计数（每批最多自动复查 3 次，避免坏图死循环）
+  const coverRetryCount = useRef(0);
   const scrollToTop = useScrollToTop();
 
   const queryKey = JSON.stringify({
@@ -142,6 +144,7 @@ export function ArtworkList({
     if (!active) return;
     if (loadedKey.current !== listKey) {
       loadedKey.current = listKey;
+      coverRetryCount.current = 0;
       setLoadedPage(0);
       handledImport.current = importEpoch;
       pendingSince.current = null;
@@ -201,6 +204,7 @@ export function ArtworkList({
         next = result.page + 1;
       } while (replace && !cancelled && next <= Math.min(fetchPage, result.total_pages));
       if (cancelled) return;
+      if (!replace) coverRetryCount.current = 0;
       setLoadedPage(result.page);
       setItems((previous) => {
         const merged = new Map((replace || fetchPage === 1 ? [] : previous).map((card) => [card.id, card]));
@@ -234,6 +238,26 @@ export function ArtworkList({
       inFlight.current = false;
     };
   }, [request, listKey, queryKey]);
+
+  // 画廊当前已加载卡片中若有缺失缩略图，后端已在 LAZY_COVER_POOL 异步生成；
+  // 延迟 1.5s 原地轻刷（不丢滚动位置），自动把刚生成好的 400px 缩略图填上。
+  useEffect(() => {
+    if (!active || viewer || loading || loadingMore || error) return;
+    if (coverRetryCount.current >= 3) return;
+    if (!items.some((card) => !card.cover_path)) return;
+
+    const timer = window.setTimeout(() => {
+      if (inFlight.current) return;
+      coverRetryCount.current += 1;
+      setRequest({
+        key: listKey,
+        page: Math.max(1, loadedPage),
+        retry: coverRetryCount.current,
+        replace: true,
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [active, viewer, loading, loadingMore, error, items, listKey, loadedPage]);
 
   // 侧栏重复点击当前项：回到第一页重取（筛选、排序、随机种子都不动）
   useEffect(() => {
