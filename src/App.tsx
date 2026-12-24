@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { TaskProgress } from "./components/scan/TaskProgress";
 import { ToastHost } from "./components/ui";
 import { NotificationStack } from "./components/ui/NotificationStack";
-import { UpdateToast } from "./components/update/UpdateToast";
 import { ScanDialog } from "./components/scan/ScanDialog";
 import { ScanResultDialog } from "./components/scan/ScanResultDialog";
 import { Dialog } from "./components/dialog/Dialog";
@@ -100,7 +99,6 @@ export default function App() {
       <ScanResultDialog />
       <NotificationStack>
         <TaskProgress />
-        <UpdateToast />
         <ToastHost />
       </NotificationStack>
       <Dialog

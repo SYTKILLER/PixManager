@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CMD, call } from "../../../lib/ipc";
-import { Button, Field, SectionCard, SegmentedControl, Switch } from "../../ui";
+import { Button, Field, SectionCard, SegmentedControl } from "../../ui";
 import { useUi, type Theme } from "../../../stores/ui";
 
 const THEME_OPTIONS: { value: Theme; label: string }[] = [
@@ -18,8 +18,6 @@ export interface GeneralSectionProps {
   dir: string;
   onDirChange: (value: string) => void;
   onPickDirectory: () => void;
-  checkOnStart: boolean;
-  onCheckOnStartChange: (value: boolean) => void;
 }
 
 interface FfmpegInfo {
@@ -100,8 +98,6 @@ export function GeneralSection({
   dir,
   onDirChange,
   onPickDirectory,
-  checkOnStart,
-  onCheckOnStartChange,
 }: GeneralSectionProps) {
   const theme = useUi((state) => state.theme);
   const setTheme = useUi((state) => state.setTheme);
@@ -141,20 +137,13 @@ export function GeneralSection({
         )}
       </SectionCard>
 
-      <SectionCard title="外观与启动">
+      <SectionCard title="外观">
         <Field label="主题" description="侧栏的主题按钮可快速切换">
           <SegmentedControl
             value={theme}
             options={THEME_OPTIONS}
             onChange={(value) => setTheme(value as Theme)}
             ariaLabel="主题"
-          />
-        </Field>
-        <Field label="启动时检查更新">
-          <Switch
-            checked={checkOnStart}
-            onChange={onCheckOnStartChange}
-            label="启动时检查更新"
           />
         </Field>
       </SectionCard>

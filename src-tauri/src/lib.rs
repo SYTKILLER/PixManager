@@ -222,7 +222,6 @@ pub fn run() {
             commands::update::app_info,
             commands::take_startup_notice,
             commands::subs::repair_incomplete_images,
-            commands::update::check_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -186,7 +186,7 @@ pub(super) fn dimensions(path: &Path) -> Option<(u32, u32)> {
 fn ffmpeg() -> AppResult<Command> {
     tool("ffmpeg").ok_or_else(|| {
         AppError::invalid(
-            "找不到 FFmpeg，请将 ffmpeg.exe 放在 PixOwO 程序旁或加入 PATH，或改用 GIF",
+            "找不到 FFmpeg，请将 ffmpeg.exe 放在 PixManager 程序旁或加入 PATH，或改用 GIF",
         )
     })
 }

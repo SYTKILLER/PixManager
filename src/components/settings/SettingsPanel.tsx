@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useKeyboardLayer } from "../dialog/useKeyboardLayer";
 import { X } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { Dialog } from "../dialog/Dialog";
 import { Button, IconButton } from "../ui";
@@ -20,7 +19,6 @@ import type {
   SelfBookmarkCheck,
   SettingsInput,
   SettingsView,
-  UpdateInfo,
 } from "../../types/ipc";
 import { AboutSection } from "./sections/AboutSection";
 import { BrowseSection } from "./sections/BrowseSection";
@@ -50,7 +48,6 @@ interface SettingsSnapshot {
   onlineConcurrency: string;
   onlineDelay: string;
   cacheLimit: string;
-  checkOnStart: boolean;
   ugoiraWebm: boolean;
   ffmpegDir: string;
   autoDownloadOnBookmark: boolean;
@@ -193,11 +190,8 @@ export function SettingsPanel() {
 
   // 关于页
   const [about, setAbout] = useState<AppInfo | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const [ffmpegDir, setFfmpegDir] = useState("");
   const [ugoiraWebm, setUgoiraWebm] = useState(false);
-  const [checkOnStart, setCheckOnStart] = useState(true);
 
   const accountRequest = useRef(0);
   /** 账号列表与当前账号状态一起刷新。旧 token 账号在首次识别后补上 Pixiv ID。 */
@@ -248,7 +242,6 @@ export function SettingsPanel() {
         setDetailQuality(view.online_detail_quality);
         setOnlineConcurrency(String(view.online_concurrency));
         setOnlineDelay(String(view.online_api_delay_ms));
-        setCheckOnStart(view.check_update_on_start);
         setUgoiraWebm(view.ugoira_webm);
         setFfmpegDir(view.ffmpeg_dir ?? "");
         setAutoDownloadOnBookmark(view.online_auto_download_on_bookmark);
@@ -271,7 +264,6 @@ export function SettingsPanel() {
           cacheLimit: String(view.online_cache_mb),
           ugoiraWebm: view.ugoira_webm,
           ffmpegDir: view.ffmpeg_dir ?? "",
-          checkOnStart: view.check_update_on_start,
           autoDownloadOnBookmark: view.online_auto_download_on_bookmark,
         });
       })
@@ -336,7 +328,6 @@ export function SettingsPanel() {
         online_concurrency: Math.min(8, Math.max(1, Math.floor(Number(onlineConcurrency) || 4))),
         online_cache_mb: limit,
         online_api_delay_ms: Math.min(2000, Math.max(200, Math.floor(Number(onlineDelay) || 600))),
-        check_update_on_start: checkOnStart,
         ugoira_webm: ugoiraWebm,
         ffmpeg_dir: ffmpegDir,
         online_auto_download_on_bookmark: autoDownloadOnBookmark,
@@ -370,7 +361,6 @@ export function SettingsPanel() {
         onlineConcurrency: String(Math.min(8, Math.max(1, Math.floor(Number(onlineConcurrency) || 4)))),
         cacheLimit,
         onlineDelay: String(Math.min(2000, Math.max(200, Math.floor(Number(onlineDelay) || 600)))),
-        checkOnStart,
         ugoiraWebm,
         ffmpegDir,
         autoDownloadOnBookmark,
@@ -410,7 +400,6 @@ export function SettingsPanel() {
       cacheLimit !== snapshot.cacheLimit ||
       ugoiraWebm !== snapshot.ugoiraWebm ||
       ffmpegDir !== snapshot.ffmpegDir ||
-      checkOnStart !== snapshot.checkOnStart ||
       autoDownloadOnBookmark !== snapshot.autoDownloadOnBookmark ||
       // token 输入框留空表示「不新增账号」，填了就是未保存的改动
       token.trim() !== "");
@@ -432,7 +421,6 @@ export function SettingsPanel() {
     setCacheLimit(snapshot.cacheLimit);
     setUgoiraWebm(snapshot.ugoiraWebm);
     setFfmpegDir(snapshot.ffmpegDir);
-    setCheckOnStart(snapshot.checkOnStart);
     setAutoDownloadOnBookmark(snapshot.autoDownloadOnBookmark);
     setToken("");
     setError(null);
@@ -664,35 +652,6 @@ export function SettingsPanel() {
     }
   };
 
-  // 手动检查更新：结果与错误都直接显示在按钮旁边
-  const checkNow = async () => {
-    setChecking(true);
-    setUpdateMessage(null);
-    try {
-      const info = await call<UpdateInfo>(CMD.checkUpdate);
-      if (info.has_update) {
-        setUpdateMessage(`发现新版本 ${info.latest}（当前 v${info.current}）`);
-      } else if (info.notes === "暂无发布版本") {
-        setUpdateMessage("仓库还没有发布版本");
-      } else {
-        setUpdateMessage(`已是最新版本（v${info.current}）`);
-      }
-    } catch (reason: unknown) {
-      setUpdateMessage(isAppError(reason) ? reason.message : String(reason));
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const openRepo = async () => {
-    const url = about?.repo_url ?? "https://github.com/Tumber-ZM/PixOwO";
-    try {
-      await openUrl(url);
-    } catch {
-      // 浏览器打不开时静默，地址本身页面上也能复制
-    }
-  };
-
   if (!open) return null;
 
   const activeTab = TABS.find((item) => item.key === tab) ?? TABS[0];
@@ -709,8 +668,6 @@ export function SettingsPanel() {
             dir={dir}
             onDirChange={setDir}
             onPickDirectory={() => void pick()}
-            checkOnStart={checkOnStart}
-            onCheckOnStartChange={setCheckOnStart}
           />
         );
       case "network":
@@ -785,15 +742,7 @@ export function SettingsPanel() {
           />
         );
       case "about":
-        return (
-          <AboutSection
-            about={about}
-            checking={checking}
-            updateMessage={updateMessage}
-            onCheckNow={() => void checkNow()}
-            onOpenRepo={() => void openRepo()}
-          />
-        );
+        return <AboutSection about={about} />;
     }
   })();
 

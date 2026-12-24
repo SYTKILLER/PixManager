@@ -63,7 +63,6 @@ export const CMD = {
   takeStartupNotice: "take_startup_notice",
   importLegacy: "import_legacy",
   appInfo: "app_info",
-  checkUpdate: "check_update",
   // 运行日志
   logFrontend: "log_frontend",
   logDirectory: "log_directory",
